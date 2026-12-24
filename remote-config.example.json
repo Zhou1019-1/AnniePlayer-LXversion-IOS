@@ -1,0 +1,24 @@
+{
+  "campaigns": [
+    {
+      "id": "newyear-2027",
+      "title": "新年限定",
+      "subtitle": "限时活动",
+      "desc": "一句话说明",
+      "art": "https://example.com/cover.jpg",
+      "start": "2026-12-30",
+      "end": "2027-01-05",
+      "link": "https://example.com/activity"
+    }
+  ],
+  "themes": [
+    {
+      "name": "圣诞主题",
+      "subtitle": "12.24 - 12.26",
+      "art": "https://example.com/theme.jpg",
+      "start": "2026-12-24",
+      "end": "2026-12-26",
+      "link": "https://example.com/theme"
+    }
+  ]
+}

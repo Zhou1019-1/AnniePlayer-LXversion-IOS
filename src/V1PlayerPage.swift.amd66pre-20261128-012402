@@ -1,0 +1,446 @@
+import UIKit
+
+/// 播放页（新版）：纯手动 frame 布局，竖屏/横屏/四态面板 + 形变时的「内容上升」偏移。
+/// 数据和交互全部通过属性/回调交给 V1PlayerController。
+final class V1PlayerPage: UIView {
+
+    enum Pane: Int { case cover = 0, lyrics = 1, lyricsPure = 2, list = 3 }
+
+    // MARK: - 回调
+    var onPrev: (() -> Void)?
+    var onPlayPause: (() -> Void)?
+    var onNext: (() -> Void)?
+    var onStar: (() -> Void)?
+    var onMore: ((UIView) -> Void)?
+    var onAirPlay: (() -> Void)?
+    var onCollapse: (() -> Void)?
+    var onQueue: (() -> Void)?
+    var onLyricsTap: (() -> Void)?
+    var onSeek: ((Double) -> Void)?          // 0…1
+
+    // MARK: - 数据
+    var songTitle: String = "" { didSet { nameLabel.text = songTitle } }
+    var songArtist: String = "" { didSet { artistLabel.text = songArtist } }
+    var artwork: UIImage? {
+        didSet { cover.image = artwork }
+    }
+    /// 播放页背景只认这一张（点开那一刻的缩略图模糊），之后大图到了也不替换，
+    /// 否则会看见背景「换图」的那一下。将来自定义壁纸也走这里。
+    var backdrop: UIImage? {
+        didSet { bgImage.image = backdrop?.v1PageBlurred(radius: 40) }
+    }
+    var isPlaying: Bool = false { didSet { paintPlay() } }
+    var isStarred: Bool = false { didSet { paintStar() } }
+    var duration: Double = 0 { didSet { paintTime() } }
+    var position: Double = 0 { didSet { paintTime() } }
+    var lyricLines: [(Double, String)] = [] { didSet { rebuildLyrics() } }
+    var queue: [[String: Any]] = [] { didSet { rebuildList() } }
+    var pane: Pane = .cover { didSet { setNeedsLayout() } }
+    /// 形变用：内容整体下移多少（0 = 到位）
+    var riseOffset: CGFloat = 0 { didSet { setNeedsLayout() } }
+    /// 形变用：由转场直接指定封面矩形（nil = 用布局算出来的位置）
+    var coverMorphRect: CGRect? { didSet { setNeedsLayout() } }
+    var coverMorphRadius: CGFloat = 10
+
+    // MARK: - 视图
+    private let bgImage = UIImageView()
+    private let dim = UIView()
+    private let cover = UIImageView()
+    private let nameLabel = UILabel()
+    private let artistLabel = UILabel()
+
+    // AM-DOWN-65：这两行标题只被根控制器**读取 alpha**（T1′ 里页面文字独立淡入）。
+    //   归属迁移（attach/detach + transitionOwnedLabels + 下标记录）随 T1 一并删除：
+    //   两个 label 从此常驻本页，布局照旧由 layoutSubviews 负责。
+    var transitionTitleLabel: UILabel { nameLabel }
+    var transitionArtistLabel: UILabel { artistLabel }
+    private let star = UIButton(type: .system)
+    private let more = UIButton(type: .system)
+    private let progressBar = UIView()
+    private let progressFill = UIView()
+    private let elapsed = UILabel()
+    private let remain = UILabel()
+    private let prevBtn = UIButton(type: .system)
+    private let playBtn = UIButton(type: .system)
+    private let nextBtn = UIButton(type: .system)
+    private let volume = UIView()
+    private let volumeFill = UIView()
+    private let volLow = UIImageView()
+    private let volHigh = UIImageView()
+    private let tools = UIStackView()
+    private let grabber = UIView()
+    private let grabberPill = UIView()
+    // 歌词 / 列表
+    private let lyricsBox = UIScrollView()
+    private let lyricsStack = UIStackView()
+    private var lyricLabels: [UILabel] = []
+    private let listBox = UIScrollView()
+    private let listStack = UIStackView()
+
+    // MARK: - 初始化
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        backgroundColor = .clear
+
+        bgImage.contentMode = .scaleAspectFill
+        bgImage.clipsToBounds = true
+        bgImage.backgroundColor = .clear   // 封面没到位时别用纯黑打底
+        addSubview(bgImage)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        addSubview(dim)
+
+        cover.contentMode = .scaleAspectFill
+        cover.clipsToBounds = true
+        cover.layer.cornerRadius = 10
+        cover.layer.cornerCurve = .continuous
+        addSubview(cover)
+
+        nameLabel.font = .systemFont(ofSize: 22, weight: .semibold)
+        nameLabel.textColor = .white
+        nameLabel.lineBreakMode = .byTruncatingTail
+        artistLabel.font = .systemFont(ofSize: 20)
+        artistLabel.textColor = UIColor.white.withAlphaComponent(0.62)
+        artistLabel.lineBreakMode = .byTruncatingTail
+        addSubview(nameLabel); addSubview(artistLabel)
+
+        star.setImage(UIImage(systemName: "star", withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .medium)), for: .normal)
+        more.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .medium)), for: .normal)
+        [star, more].forEach { $0.tintColor = UIColor.white.withAlphaComponent(0.86); addSubview($0) }
+        star.addTarget(self, action: #selector(tapStar), for: .touchUpInside)
+        more.addTarget(self, action: #selector(tapMore), for: .touchUpInside)
+
+        progressBar.backgroundColor = UIColor.white.withAlphaComponent(0.2)
+        progressBar.layer.cornerRadius = 3
+        progressFill.backgroundColor = UIColor.white.withAlphaComponent(0.62)
+        progressFill.layer.cornerRadius = 3
+        progressBar.addSubview(progressFill)
+        addSubview(progressBar)
+        let seekTap = UITapGestureRecognizer(target: self, action: #selector(tapProgress(_:)))
+        progressBar.addGestureRecognizer(seekTap)
+
+        [elapsed, remain].forEach {
+            $0.font = .systemFont(ofSize: 11)
+            $0.textColor = UIColor.white.withAlphaComponent(0.42)
+            addSubview($0)
+        }
+        elapsed.text = "0:00"; remain.text = "-0:00"
+
+        func icon(_ sym: String, _ size: CGFloat) -> UIButton {
+            let b = UIButton(type: .system)
+            b.setImage(UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .medium)), for: .normal)
+            b.tintColor = .white
+            return b
+        }
+        prevBtn.setImage(icon("backward.fill", 26).image(for: .normal), for: .normal)
+        nextBtn.setImage(icon("forward.fill", 26).image(for: .normal), for: .normal)
+        playBtn.setImage(icon("pause.fill", 32).image(for: .normal), for: .normal)
+        [prevBtn, playBtn, nextBtn].forEach { $0.tintColor = .white; addSubview($0) }
+        prevBtn.addTarget(self, action: #selector(tapPrev), for: .touchUpInside)
+        playBtn.addTarget(self, action: #selector(tapPlay), for: .touchUpInside)
+        nextBtn.addTarget(self, action: #selector(tapNext), for: .touchUpInside)
+
+        volume.backgroundColor = UIColor.white.withAlphaComponent(0.2)
+        volume.layer.cornerRadius = 2
+        volumeFill.backgroundColor = UIColor.white.withAlphaComponent(0.62)
+        volumeFill.layer.cornerRadius = 2
+        volume.addSubview(volumeFill)
+        addSubview(volume)
+        for (v, sym) in [(volLow, "speaker.fill"), (volHigh, "speaker.wave.3.fill")] {
+            v.image = UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium))
+            v.tintColor = UIColor.white.withAlphaComponent(0.5)
+            v.contentMode = .scaleAspectFit
+            addSubview(v)
+        }
+        volumeFill.frame.size.width = 0
+
+        tools.axis = .horizontal
+        tools.distribution = .equalSpacing
+        let t1 = icon("text.bubble", 20); t1.addTarget(self, action: #selector(tapLyrics), for: .touchUpInside)
+        let t2 = icon("airplayaudio", 20); t2.addTarget(self, action: #selector(tapAirPlayBtn), for: .touchUpInside)
+        let t3 = icon("list.bullet", 20); t3.addTarget(self, action: #selector(tapQueue), for: .touchUpInside)
+        [t1, t2, t3].forEach { tools.addArrangedSubview($0) }
+        addSubview(tools)
+
+        grabber.isUserInteractionEnabled = true
+        grabber.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapGrabber)))
+        grabber.backgroundColor = .clear
+        // 视觉还是 36×5 的小横条，但整块可点区域是 120×44（小横条直接点很难命中）
+        grabberPill.backgroundColor = UIColor.white.withAlphaComponent(0.32)
+        grabberPill.layer.cornerRadius = 2.5
+        grabberPill.isUserInteractionEnabled = false
+        grabber.addSubview(grabberPill)
+        addSubview(grabber)
+
+        lyricsBox.showsVerticalScrollIndicator = false
+        lyricsStack.axis = .vertical
+        lyricsStack.spacing = 22
+        lyricsBox.addSubview(lyricsStack)
+        addSubview(lyricsBox)
+
+        listBox.showsVerticalScrollIndicator = false
+        listStack.axis = .vertical
+        listStack.spacing = 0
+        listBox.addSubview(listStack)
+        addSubview(listBox)
+
+        paintPlay(); paintStar(); paintTime()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: - 布局
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let W = bounds.width, H = bounds.height
+        guard W > 0, H > 0 else { return }
+        let landscape = W > H
+        let dy = riseOffset
+        bgImage.frame = bounds
+        dim.frame = bounds
+
+        let coverW = landscape ? W * 0.36 : W * 0.84
+        let coverX = landscape ? W * 0.095 : (W - coverW) / 2
+        let baseCoverY = landscape ? H * 0.117 : H * 0.111
+        let baseCover = CGRect(x: coverX, y: baseCoverY, width: coverW, height: coverW)
+        let coverY = baseCoverY + dy
+
+        // 封面：形变期间由转场接管，其余时间用布局位置
+        if let r = coverMorphRect {
+            cover.frame = r
+            cover.layer.cornerRadius = coverMorphRadius
+        } else {
+            cover.frame = CGRect(x: coverX, y: coverY, width: coverW, height: coverW)
+            cover.layer.cornerRadius = 10
+        }
+
+        // 文字列
+        let colX = landscape ? W * 0.52 : coverX
+        let colW = landscape ? W * 0.42 : coverW
+        nameLabel.frame = CGRect(x: colX, y: (landscape ? H * 0.13 + dy : baseCoverY + coverW + 50 + dy), width: colW - 70, height: 30)
+        artistLabel.frame = CGRect(x: colX, y: nameLabel.frame.maxY + 1, width: colW - 70, height: 26)
+        let blockMid = (nameLabel.frame.midY + artistLabel.frame.midY) / 2
+        star.frame = CGRect(x: colX + colW - 70, y: blockMid - 15, width: 30, height: 30)
+        more.frame = CGRect(x: colX + colW - 34, y: blockMid - 15, width: 30, height: 30)
+
+        let progY = (landscape ? H * 0.42 : H * 0.652) + dy
+        progressBar.frame = CGRect(x: colX, y: progY, width: colW, height: 6)
+        progressFill.frame = CGRect(x: 0, y: 0, width: colW * fillRatio, height: 6)
+        elapsed.frame = CGRect(x: colX, y: progY + 15, width: 60, height: 14)
+        remain.frame = CGRect(x: colX + colW - 60, y: progY + 15, width: 60, height: 14)
+
+        let tY = (landscape ? H * 0.58 : H * 0.7495) + dy
+        prevBtn.frame = CGRect(x: colX + colW * 0.22 - 30, y: tY - 20, width: 60, height: 40)
+        playBtn.frame = CGRect(x: colX + colW * 0.50 - 32, y: tY - 24, width: 64, height: 48)
+        nextBtn.frame = CGRect(x: colX + colW * 0.78 - 30, y: tY - 20, width: 60, height: 40)
+
+        let volY = (landscape ? H * 0.76 : H * 0.8575) + dy
+        volLow.frame = CGRect(x: colX, y: volY, width: 16, height: 16)
+        volHigh.frame = CGRect(x: colX + colW - 16, y: volY, width: 16, height: 16)
+        volume.frame = CGRect(x: colX + 26, y: volY + 6, width: colW - 52, height: 4)
+        volumeFill.frame = CGRect(x: 0, y: 0, width: (colW - 52) * 0.7, height: 4)
+
+        let toolsY = (landscape ? H * 0.86 : H * 0.913 - 20) + dy
+        tools.frame = CGRect(x: colX + 20, y: toolsY, width: colW - 40, height: 40)
+
+        // 拉手要落在灵动岛下面：用窗口安全区顶部（岛机约 59pt），不要压在岛/状态栏上
+        let safeTop = window?.safeAreaInsets.top ?? safeAreaInsets.top
+        // 可点区域 120×44，小横条居中；视觉位置仍是「安全区顶部 + 8」
+        grabber.frame = CGRect(x: (W - 120) / 2, y: safeTop + 8 + dy - 19.5, width: 120, height: 44)
+        grabberPill.frame = CGRect(x: 42, y: 19.5, width: 36, height: 5)
+
+        // 歌词
+        let pure = (pane == .lyricsPure)
+        let lyricsVisible = (pane == .lyrics || pure)
+        lyricsBox.isHidden = !lyricsVisible
+        if lyricsVisible {
+            let lx = pure ? 24 : colX
+            let lw = pure ? W - 48 : colW
+            lyricsBox.frame = CGRect(x: lx, y: (pure ? H * 0.09 : progY) + (pure ? dy : 0), width: lw, height: H * 0.34)
+            lyricsStack.frame = CGRect(x: 0, y: 0, width: lw, height: lyricsStack.systemLayoutSizeFitting(CGSize(width: lw, height: 10000)).height)
+            lyricsBox.contentSize = lyricsStack.frame.size
+        }
+
+        // 列表
+        let listVisible = (pane == .list)
+        listBox.isHidden = !listVisible
+        if listVisible {
+            listBox.frame = CGRect(x: 20, y: H * 0.16 + dy, width: W - 40, height: H * 0.62)
+            let lw = W - 40
+            listStack.frame = CGRect(x: 0, y: 0, width: lw, height: CGFloat(listStack.arrangedSubviews.count) * 64)
+            lyricsBox.contentSize = lyricsStack.frame.size
+            for (i, row) in listStack.arrangedSubviews.enumerated() {
+                row.frame = CGRect(x: 0, y: CGFloat(i) * 64, width: lw, height: 64)
+                layoutListRow(row, width: lw)
+            }
+            listBox.contentSize = listStack.frame.size
+        }
+
+        // 面板可见性
+        let showCoverChrome = (pane == .cover)
+        let hideAll = pure
+        cover.isHidden = !showCoverChrome
+        [nameLabel, artistLabel, star, more, progressBar, elapsed, remain,
+         prevBtn, playBtn, nextBtn, volume, volLow, volHigh, tools].forEach { $0.isHidden = !showCoverChrome }
+        grabber.isHidden = hideAll
+    }
+
+    private func layoutListRow(_ row: UIView, width: CGFloat) {
+        guard row.subviews.count >= 3 else { return }
+        row.subviews[0].frame = CGRect(x: 0, y: 6, width: 52, height: 52)
+        row.subviews[1].frame = CGRect(x: 64, y: 10, width: width - 90, height: 20)
+        row.subviews[2].frame = CGRect(x: 64, y: 32, width: width - 90, height: 16)
+    }
+
+    private var fillRatio: CGFloat {
+        guard duration > 0 else { return 0 }
+        return CGFloat(min(1, max(0, position / duration)))
+    }
+
+    // MARK: - 绘制
+    private func paintPlay() {
+        let sym = isPlaying ? "pause.fill" : "play.fill"
+        playBtn.setImage(UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 32, weight: .medium)), for: .normal)
+    }
+
+    private func paintStar() {
+        let sym = isStarred ? "star.fill" : "star"
+        star.setImage(UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .medium)), for: .normal)
+    }
+
+    private func paintTime() {
+        elapsed.text = Self.time(position)
+        remain.text = "-" + Self.time(max(0, duration - position))
+        setNeedsLayout()
+    }
+
+    private static func time(_ s: Double) -> String {
+        guard s.isFinite, s >= 0 else { return "0:00" }
+        return String(format: "%d:%02d", Int(s) / 60, Int(s) % 60)
+    }
+
+    var progressFillRatio: CGFloat { fillRatio }
+
+    // MARK: - 歌词 / 列表内容
+    private func rebuildLyrics() {
+        lyricsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        lyricLabels = []
+        for (_, text) in lyricLines {
+            let l = UILabel()
+            l.text = text
+            l.font = .systemFont(ofSize: 20, weight: .regular)
+            l.textColor = UIColor.white.withAlphaComponent(0.45)
+            l.numberOfLines = 0
+            lyricsStack.addArrangedSubview(l)
+            lyricLabels.append(l)
+        }
+        setNeedsLayout()
+    }
+
+    /// 高亮当前行
+    func highlightLyric(index: Int) {
+        for (i, l) in lyricLabels.enumerated() {
+            let on = (i == index)
+            l.font = .systemFont(ofSize: 20, weight: on ? .bold : .regular)
+            l.textColor = UIColor.white.withAlphaComponent(on ? 1 : 0.45)
+        }
+    }
+
+    private func rebuildList() {
+        listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for item in queue.prefix(30) {
+            let row = UIView()
+            let thumb = UIImageView()
+            thumb.contentMode = .scaleAspectFill
+            thumb.clipsToBounds = true
+            thumb.layer.cornerRadius = 6
+            thumb.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+            let t = UILabel()
+            t.text = (item["title"] as? String) ?? (item["name"] as? String) ?? "Unknown"
+            t.font = .systemFont(ofSize: 16, weight: .medium)
+            t.textColor = .white
+            let a = UILabel()
+            a.text = (item["artist"] as? String) ?? ""
+            a.font = .systemFont(ofSize: 13)
+            a.textColor = UIColor.white.withAlphaComponent(0.5)
+            [thumb, t, a].forEach { row.addSubview($0) }
+            if let s = (item["cover"] as? String) ?? (item["img"] as? String), let u = URL(string: s) {
+                URLSession.shared.dataTask(with: u) { d, _, _ in
+                    guard let d, let img = UIImage(data: d) else { return }
+                    DispatchQueue.main.async { thumb.image = img }
+                }.resume()
+            }
+            listStack.addArrangedSubview(row)
+        }
+        setNeedsLayout()
+    }
+
+    // MARK: - 交互
+    @objc private func tapGrabber() { onCollapse?() }
+    @objc private func tapStar() { onStar?() }
+    @objc private func tapMore() { onMore?(more) }
+    @objc private func tapPrev() { onPrev?() }
+    @objc private func tapPlay() { onPlayPause?() }
+    @objc private func tapNext() { onNext?() }
+    @objc private func tapAirPlayBtn() { onAirPlay?() }
+    @objc private func tapQueue() { onQueue?() }
+    @objc private func tapLyrics() { onLyricsTap?() }
+    @objc private func tapProgress(_ g: UITapGestureRecognizer) {
+        let x = g.location(in: progressBar).x / max(1, progressBar.bounds.width)
+        onSeek?(Double(x))
+    }
+
+    /// 形变期间把页面自己的封面藏起来——封面是迷你条那张，会移动到页面上
+    var coverHiddenDebug: Bool { cover.isHidden }
+
+    // 形变期间直接把封面从视图树里摘出去（任何布局都复活不了它），结束后原位插回
+    private var coverHome: UIView?
+    private var coverHomeIndex = 0
+
+    func setCoverHidden(_ hidden: Bool) {
+        if hidden {
+            guard cover.superview != nil else { cover.isHidden = true; return }
+            coverHome = cover.superview
+            coverHomeIndex = coverHome?.subviews.firstIndex(of: cover) ?? 0
+            cover.removeFromSuperview()
+        } else {
+            cover.isHidden = false
+            if let home = coverHome, cover.superview == nil {
+                home.insertSubview(cover, at: min(coverHomeIndex, home.subviews.count))
+            }
+            coverHome = nil
+        }
+    }
+
+    /// 形变期间把页面自己的背景藏起来（由盒子那层统一提供，避免出现接缝）
+    func setBackgroundHidden(_ hidden: Bool) {
+        bgImage.isHidden = hidden
+        dim.isHidden = hidden
+    }
+
+    /// 转场驱动封面（容器坐标 = 页面坐标，因为页面铺满容器）
+    func setCoverMorphRectOverride(_ rect: CGRect?, radius: CGFloat) {
+        coverMorphRect = rect
+        coverMorphRadius = radius
+    }
+
+    /// 供转场取封面位置用
+    var coverFrame: CGRect { cover.frame }
+    /// 页面封面在另一个坐标系里的矩形（转场终点直接用它，不用另算常量）
+    func coverRect(in other: UIView) -> CGRect { convert(cover.frame, to: other) }
+    var coverImage: UIImage? { cover.image }
+}
+
+extension UIImage {
+    func v1PageBlurred(radius: CGFloat) -> UIImage? {
+        guard let cg = cgImage else { return nil }
+        let ci = CIImage(cgImage: cg).clampedToExtent()
+        guard let f = CIFilter(name: "CIGaussianBlur") else { return nil }
+        f.setValue(ci, forKey: kCIInputImageKey)
+        f.setValue(radius, forKey: kCIInputRadiusKey)
+        guard let out = f.outputImage else { return nil }
+        let ctx = CIContext()
+        guard let result = ctx.createCGImage(out, from: CIImage(cgImage: cg).extent) else { return nil }
+        return UIImage(cgImage: result)
+    }
+}

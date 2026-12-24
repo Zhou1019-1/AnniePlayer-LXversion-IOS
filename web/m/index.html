@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>安妮 V1 · 播放页</title>
+<link rel="stylesheet" href="v1.css">
+</head>
+<body>
+<div class="bg" id="bg"><div class="bg-img" id="bg-img"></div><div class="bg-scrim"></div></div>
+
+<main class="np" id="np">
+  <header class="np-top">
+    <button class="chev" id="btn-collapse" aria-label="收起">▾</button>
+    <div class="np-src" id="src-line">正在准备</div>
+    <button class="more" id="btn-more" aria-label="更多">⋯</button>
+  </header>
+
+  <section class="art-wrap">
+    <div class="art" id="art">
+      <img id="art-img" alt="">
+      <div class="art-empty" id="art-empty"><svg viewBox="0 0 24 24" width="64" height="64" aria-hidden="true"><path d="M9 18V6.8l9-1.8v9.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7.2" cy="18" r="2.2" fill="currentColor"/><circle cx="16.2" cy="16.2" r="2.2" fill="currentColor"/></svg></div>
+    </div>
+  </section>
+
+  <section class="meta">
+    <h1 class="title" id="title">载入中…</h1>
+    <p class="artist" id="artist">—</p>
+  </section>
+
+  <section class="scrub">
+    <input class="scrubber" id="scrubber" type="range" min="0" max="1000" value="0" step="1" aria-label="播放进度">
+    <div class="times">
+      <span id="t-cur">0:00</span>
+      <span id="t-rem">-0:00</span>
+    </div>
+  </section>
+
+  <section class="transport">
+    <button class="tr" id="btn-prev" aria-label="上一首">
+      <svg viewBox="0 0 24 24" width="30" height="30"><path d="M7 5v14M19 5l-9 7 9 7z" fill="currentColor" fill-rule="evenodd"/></svg>
+    </button>
+    <button class="tr main" id="btn-play" aria-label="播放">
+      <svg viewBox="0 0 24 24" width="34" height="34" id="ico-play"><path d="M7 4.5l13 7.5-13 7.5z" fill="currentColor"/></svg>
+      <svg viewBox="0 0 24 24" width="34" height="34" id="ico-pause" style="display:none"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>
+    </button>
+    <button class="tr" id="btn-next" aria-label="下一首">
+      <svg viewBox="0 0 24 24" width="30" height="30"><path d="M17 5v14M5 5l9 7-9 7z" fill="currentColor" fill-rule="evenodd"/></svg>
+    </button>
+  </section>
+
+  <footer class="np-foot">
+    <div class="hint" id="hint">V1 测试版 · 只有播放页</div>
+  </footer>
+</main>
+
+<script src="buffer-polyfill.js"></script>
+<script type="module" src="lx-boot.js"></script>
+<script type="module" src="v1.js"></script>
+</body>
+</html>
