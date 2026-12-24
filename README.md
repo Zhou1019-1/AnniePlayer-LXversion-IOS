@@ -1,7 +1,7 @@
 # 安妮播放器 iOS（AnniePlayer · LXversion）
 
 安妮播放器的 iOS 原生版本（Swift + UIKit），前端资源与音源协议兼容洛雪音乐（LX Music）自定义音源。
-版本：**v1.0.0（正式版）** · Bundle ID：`com.annie.player.v1` · 最低系统：iOS 18.0 · 架构：arm64
+版本：**v1.0.0（正式版）**，可覆盖升级旧版「安妮播放器 0.2.x」（同一 Bundle ID，数据保留） · Bundle ID：`com.annie.player.ios` · 最低系统：iOS 18.0 · 架构：arm64
 
 ## 安装说明
 

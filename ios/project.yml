@@ -75,7 +75,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: AnniePlayer
-        PRODUCT_BUNDLE_IDENTIFIER: com.annie.player.v1
+        PRODUCT_BUNDLE_IDENTIFIER: com.annie.player.ios
         # ⚠️ 2026-12-04：这个宏决定 App 用「原生 V1 根控制器」还是「网页壳」。
         #   旧 pbxproj 里是手写在 buildSettings 里的，project.yml 没有 → 一跑 xcodegen 就丢，
         #   表现为整个 App 变成网页 UI（播放页/列表面板全不见）。必须留在这里。
@@ -87,7 +87,7 @@ targets:
         # 免费个人团队（Apple ID 自动签名），2026-11-11 在 Xcode 里选过一次团队后确定
         DEVELOPMENT_TEAM: "8WL5P8FT8A"
         CODE_SIGN_STYLE: Automatic
-        CURRENT_PROJECT_VERSION: "1"
+        CURRENT_PROJECT_VERSION: "7"
         MARKETING_VERSION: "1.0.0"
         # 不允许 App 图标缺失时打包失败（当前还没有 iOS Asset Catalog）
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
@@ -149,10 +149,10 @@ targets:
     settings:
       base:
         PRODUCT_NAME: AnniePlayerWidget
-        PRODUCT_BUNDLE_IDENTIFIER: com.annie.player.v1.widget
+        PRODUCT_BUNDLE_IDENTIFIER: com.annie.player.ios.widget
         # 版本号必须与主 App 一致（否则打包会报 CFBundleVersion mismatch）
         MARKETING_VERSION: "1.0.0"
-        CURRENT_PROJECT_VERSION: "1"
+        CURRENT_PROJECT_VERSION: "7"
         SKIP_INSTALL: "YES"
         DEVELOPMENT_TEAM: "8WL5P8FT8A"
         CODE_SIGN_STYLE: Automatic
