@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>安妮 · 音源运行时</title>
+</head>
+<body style="margin:0;background:#000">
+<!-- 2026-12-04：原生播放页（V1_NATIVE）不加载网页 UI，但播放地址解析要走
+     SourceAPI → window.__sourceUrl，而洛雪音源脚本只能在 WKWebView 里跑。
+     所以起一个 1pt 的隐藏页专门跑音源运行时：lx-boot.js（内置音源 + 用户导入音源），
+     不加载任何 UI 脚本。 -->
+<script src="/m/buffer-polyfill.js"></script>
+<script type="module">
+import('/m/lx-boot.js').then(function () {
+  console.log('LX_ONLY_READY');
+}).catch(function (e) {
+  console.error('LX_ONLY_FAIL: ' + (e && e.message || e));
+});
+</script>
+</body>
+</html>

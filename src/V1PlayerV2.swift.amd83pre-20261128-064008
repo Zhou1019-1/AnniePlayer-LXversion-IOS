@@ -1,0 +1,380 @@
+import UIKit
+import Combine
+
+/// 播放页（新实现）：V1PlayerPage 负责布局，这里只负责播放逻辑与数据。
+final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
+
+    let page = V1PlayerPage()
+    var onPlaybackChanged: (() -> Void)?
+
+    private var songs: [[String: Any]] = []
+    private var index = 0
+    private var currentSong: [String: Any] = [:]
+    private var didStart = false
+    private var cancellables = Set<AnyCancellable>()
+    private var quality = "320k"
+    private var lastPlayingState: Bool?
+    private var lyricLines: [V1LyricLine] = []
+    private var currentLyricIndex = -1
+    /// 转场期间锁竖屏
+    var lockOrientation = false
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        lockOrientation ? .portrait : .all
+    }
+    override var shouldAutorotate: Bool { !lockOrientation }
+
+    // MARK: - 生命周期
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear    // 形变时这层若是不透明白底/黑底，就会把玻璃挡成一块板子
+        page.frame = view.bounds
+        page.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(page)
+        wirePage()
+        bindEngine()
+        // 下拉收起（跟手拖拽，过 80% 松手才退出）
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDismissPan(_:)))
+        pan.delegate = self
+        view.addGestureRecognizer(pan)
+        Task { await start() }
+    }
+
+    // MARK: - 回调接线
+    private func wirePage() {
+        page.onPrev = { [weak self] in self?.goPrev() }
+        page.onNext = { [weak self] in self?.goNext() }
+        page.onPlayPause = { [weak self] in self?.togglePlayback() }
+        page.onStar = { [weak self] in self?.toggleStar() }
+        page.onMore = { [weak self] anchor in self?.showMoreMenu(anchor) }
+        page.onLyricsTap = { [weak self] in self?.cycleLyricsPane() }
+        page.onQueue = { [weak self] in self?.toggleListPane() }
+        page.onSeek = { [weak self] ratio in self?.seek(ratio) }
+        page.onAirPlay = { }
+    }
+
+    private func bindEngine() {
+        let engine = AudioEngine.shared
+        engine.$isPlaying.receive(on: RunLoop.main).sink { [weak self] playing in
+            guard let self else { return }
+            self.page.isPlaying = playing
+            if self.lastPlayingState != playing {
+                self.lastPlayingState = playing
+                self.publish()
+            }
+        }.store(in: &cancellables)
+        engine.$currentTime.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.paintProgress()
+        }.store(in: &cancellables)
+        engine.$duration.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.paintProgress()
+        }.store(in: &cancellables)
+    }
+
+    // MARK: - 数据 → 页面
+    private func paintProgress() {
+        let engine = AudioEngine.shared
+        page.position = engine.currentTime
+        page.duration = engine.duration
+        updateLyricHighlight(time: engine.currentTime)
+        publishProgress()
+    }
+
+    private func updateLyricHighlight(time: Double) {
+        guard !lyricLines.isEmpty else { return }
+        var idx = -1
+        for (i, l) in lyricLines.enumerated() where l.time <= time + 0.15 { idx = i }
+        if idx != currentLyricIndex {
+            currentLyricIndex = idx
+            page.highlightLyric(index: idx)
+        }
+    }
+
+    private func publish() {
+        let np = V1NowPlaying.shared
+        np.title = page.songTitle
+        np.artist = page.songArtist
+        np.cover = page.artwork
+        np.isPlaying = AudioEngine.shared.isPlaying
+        np.notePlayed(song: currentSong, title: np.title, artist: np.artist)
+        np.song = currentSong
+        np.primeCover()          // 切歌即备缩略图：播放页封面从第一帧就该在
+        np.position = AudioEngine.shared.currentTime
+        np.duration = AudioEngine.shared.duration
+        np.persistState()
+        onPlaybackChanged?()
+    }
+
+    private func publishProgress() {
+        let np = V1NowPlaying.shared
+        np.position = AudioEngine.shared.currentTime
+        np.duration = AudioEngine.shared.duration
+    }
+
+    // MARK: - 打开播放页时接管
+    func prepareForOpen() {
+        if let pending = V1PendingSong.shared.song {
+            V1PendingSong.shared.song = nil
+            var d = pending
+            if d["provider"] == nil { d["provider"] = "kg" }
+            songs = [d]
+            didStart = true
+            Task { await load(index: 0) }
+            return
+        }
+        if didStart { capturePlaybackState(); return }
+        let saved = V1NowPlaying.shared.song
+        if !saved.isEmpty {
+            songs = [saved]
+            didStart = true
+            Task { await load(index: 0) }
+        }
+    }
+
+    func capturePlaybackState() {
+        guard isViewLoaded else { return }
+        let engine = AudioEngine.shared
+        lastPlayingState = engine.isPlaying
+        page.isPlaying = engine.isPlaying
+        paintProgress()
+        publish()
+    }
+
+    // MARK: - 下拉收起（跟手）
+    private var pullDriver: V1ZoomTransition? { transitioningDelegate as? V1ZoomTransition }
+    private var pullThreshold: CGFloat { max(1, view.bounds.height) }
+
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard let pan = g as? UIPanGestureRecognizer else { return true }
+        let v = pan.velocity(in: view)
+        guard v.y > 0, abs(v.y) > abs(v.x) else { return false }
+        if page.pane == .list { return false }     // 列表态不抢滚动
+        return true
+    }
+
+    @objc private func handleDismissPan(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            lockOrientation = true
+            pullDriver?.isInteractive = true
+            dismiss(animated: true)
+        case .changed:
+            let ty = max(0, g.translation(in: view).y)
+            pullDriver?.updateInteractiveTransition(min(1, ty / pullThreshold))
+        case .ended, .cancelled:
+            let ty = max(0, g.translation(in: view).y)
+            let vy = g.velocity(in: view).y
+            if min(1, ty / pullThreshold) > 0.8 || vy > 1200 {
+                pullDriver?.finishInteractiveTransition()
+            } else {
+                pullDriver?.cancelInteractiveTransition()
+            }
+            lockOrientation = false
+        default:
+            break
+        }
+    }
+
+    // MARK: - 播放控制
+    func togglePlayback() {
+        let engine = AudioEngine.shared
+        let cmd = engine.isPlaying ? "pause" : "resume"
+        Task { _ = await engine.handle(args: [cmd, [String: Any]()]) }
+    }
+
+    func playNextTrack() { goNext() }
+    private func goPrev() { Task { await load(index: index - 1) } }
+    private func goNext() { Task { await load(index: index + 1) } }
+
+    private func seek(_ ratio: Double) {
+        let engine = AudioEngine.shared
+        guard engine.duration > 0 else { return }
+        let t = max(0, min(1, ratio)) * engine.duration
+        Task { _ = await engine.handle(args: ["seek", ["time": t]]) }
+    }
+
+    func setPane(_ pane: V1PlayerPage.Pane) {
+        page.pane = pane
+        view.setNeedsLayout()
+    }
+
+    private var paneCycleIndex = 0
+    private func cycleLyricsPane() {
+        paneCycleIndex = (paneCycleIndex + 1) % 3
+        page.pane = paneCycleIndex == 0 ? .cover : (paneCycleIndex == 1 ? .lyrics : .lyricsPure)
+        view.setNeedsLayout()
+    }
+
+    private func toggleListPane() {
+        page.pane = (page.pane == .list) ? .cover : .list
+        view.setNeedsLayout()
+    }
+
+    private func toggleStar() {
+        guard !currentSong.isEmpty else { return }
+        _ = LibraryStore.shared.toggleFavorite(["song": currentSong])
+        page.isStarred.toggle()
+    }
+
+    // MARK: - 加载
+    private func start() async {
+        guard !didStart else { return }
+        didStart = true
+        page.pane = .cover
+        page.songTitle = "还没有播放内容"
+        page.songArtist = "从搜索或「最近播放」里选一首"
+    }
+
+    private static func qualityChain(_ q: String) -> [String] {
+        switch q {
+        case "hires": return ["hires", "flac", "320k", "128k"]
+        case "flac": return ["flac", "320k", "128k"]
+        case "320k": return ["320k", "128k"]
+        default: return ["128k"]
+        }
+    }
+
+    private func load(index i: Int) async {
+        guard !songs.isEmpty else { return }
+        let n = ((i % songs.count) + songs.count) % songs.count
+        index = n
+        let song = songs[n]
+        currentSong = song
+        let t = (song["title"] as? String) ?? (song["name"] as? String) ?? "未知曲目"
+        let a = (song["artist"] as? String) ?? "未知歌手"
+        page.songTitle = t
+        page.songArtist = a
+        page.queue = songs
+        page.lyricLines = []
+        currentLyricIndex = -1
+
+        if let coverString = (song["cover"] as? String) ?? (song["img"] as? String),
+           let url = URL(string: coverString) {
+            URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+                guard let data, let image = UIImage(data: data) else { return }
+                DispatchQueue.main.async { self?.page.artwork = image }
+            }.resume()
+        }
+
+        var info = song
+        info["source"] = song["provider"] ?? "kg"
+        info["quality"] = quality
+        var urlString = ""
+        let provider = (song["provider"] as? String) ?? "kg"
+        for q in Self.qualityChain(quality) {
+            info["quality"] = q
+            if let result = await SourceAPI.shared.songURL(args: [info]) as? [String: Any],
+               let u = result["url"] as? String, !u.isEmpty { urlString = u; break }
+            let songmid = (song["songmid"] as? String) ?? (song["rid"] as? String) ?? (song["hash"] as? String) ?? ""
+            let albumId = (song["albumId"] as? String) ?? (song["album_id"] as? String) ?? ""
+            if !songmid.isEmpty,
+               let r = await SourceBackend.shared.songURL(provider: provider, quality: q, songmid: songmid,
+                                                          hash: (song["hash"] as? String) ?? "",
+                                                          albumId: albumId, typesHash: ""),
+               let u = r["url"] as? String, !u.isEmpty { urlString = u; break }
+            if provider == "kw", let rid = (song["rid"] as? String) ?? (song["songmid"] as? String), !rid.isEmpty {
+                let r = await KuwoService.shared.songURL(rid: rid, quality: q)
+                if let u = r["url"] as? String, !u.isEmpty { urlString = u; break }
+            }
+            if provider == "kg", let hash = song["hash"] as? String, !hash.isEmpty {
+                let r = await KugouService.shared.songURL(hash: hash, quality: q)
+                if let u = r["url"] as? String, !u.isEmpty { urlString = u; break }
+            }
+        }
+        guard !urlString.isEmpty else {
+            page.songArtist = "取不到播放地址，换下一首…"
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if songs.count > 1 { await load(index: n + 1) }
+            return
+        }
+        AudioEngine.shared.play(path: urlString)
+        publish()
+        await fetchLyrics(info: info)
+    }
+
+    private func fetchLyrics(info: [String: Any]) async {
+        var lrc = ""
+        if let r = await SourceAPI.shared.lyric(args: [info]) as? [String: Any],
+           let s = r["lrc"] as? String, !s.isEmpty { lrc = s }
+        if lrc.isEmpty {
+            let songDur = (currentSong["duration"] as? Double) ?? 0
+            let engineDur = AudioEngine.shared.duration
+            let dur = songDur > 1 ? songDur : (engineDur > 1 ? engineDur : 0)
+            lrc = await Self.fetchLrcLib(title: page.songTitle, artist: page.songArtist, duration: dur)
+            if lrc.isEmpty { lrc = await Self.fetchLrcLib(title: page.songTitle, artist: page.songArtist, duration: 0) }
+        }
+        let lines = V1Lyric.parse(lrc)
+        lyricLines = lines
+        page.lyricLines = lines.map { ($0.time, $0.text) }
+        currentLyricIndex = -1
+    }
+
+    private static func fetchLrcLib(title: String, artist: String, duration: Double) async -> String {
+        guard !title.isEmpty else { return "" }
+        var comp = URLComponents(string: "https://lrclib.net/api/get")
+        var items = [URLQueryItem(name: "track_name", value: title),
+                     URLQueryItem(name: "artist_name", value: artist)]
+        if duration > 1 { items.append(URLQueryItem(name: "duration", value: String(Int(duration.rounded())))) }
+        comp?.queryItems = items
+        guard let url = comp?.url else { return "" }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.setValue("AnniePlayerV1/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "" }
+        if let synced = obj["syncedLyrics"] as? String, !synced.isEmpty { return synced }
+        return ""
+    }
+
+    // MARK: - 菜单
+    private func showMoreMenu(_ anchor: UIView) {
+        let sheet = UIAlertController(title: page.songTitle, message: page.songArtist, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = anchor
+            pop.sourceRect = anchor.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    // MARK: - 转场接口（给 V1ZoomTransition 用）
+    var backdropImage: UIImage? { page.backdrop?.v1PageBlurred(radius: 40) }
+    var coverImageForMorph: UIImage? { page.artwork }
+    var currentTitleTextForMorph: String { page.songTitle }
+
+    func coverRect(in container: UIView) -> CGRect {
+        guard page.bounds.width > 1 else { return .zero }
+        return page.convert(page.coverFrame, to: container)
+    }
+
+    func setContentEntrance(_ visible: CGFloat, offsetY: CGFloat) {
+        page.riseOffset = offsetY
+        page.alpha = visible
+        page.setNeedsLayout()
+    }
+
+    func setChromeAlpha(_ a: CGFloat) { page.alpha = a }
+    func restoreChromeAlpha() { page.alpha = 1 }
+    func setBackdropHidden(_ hidden: Bool) { /* 新页面背景由转场控制，页面自身没有背景层 */ }
+    func setCoverMorph(pageRect: CGRect?, cornerRadius: CGFloat) { }
+    func resetCoverMorph() { }
+    func detachCoverForCollapse(in container: UIView) -> (UIImage?, CGRect) { (page.artwork, coverRect(in: container)) }
+    func endCollapse() { page.riseOffset = 0; page.alpha = 1 }
+    func beginPresenting() { }
+    func finishPresenting() { page.riseOffset = 0; page.alpha = 1 }
+}
+
+extension UIImage {
+    /// 简易高斯模糊（给转场背景用）
+    func v1_blurred(radius: CGFloat) -> UIImage? {
+        guard let cg = cgImage else { return nil }
+        let ci = CIImage(cgImage: cg).clampedToExtent()
+        guard let f = CIFilter(name: "CIGaussianBlur") else { return nil }
+        f.setValue(ci, forKey: kCIInputImageKey)
+        f.setValue(radius, forKey: kCIInputRadiusKey)
+        guard let out = f.outputImage, let ctx = Optional(CIContext()),
+              let result = ctx.createCGImage(out, from: CIImage(cgImage: cg).extent) else { return nil }
+        return UIImage(cgImage: result)
+    }
+}

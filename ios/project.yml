@@ -1,0 +1,177 @@
+# 安妮播放器 Lite · iOS 工程（XcodeGen）
+#
+# 单源码方案：与 macOS 共用 ../src/*.swift，平台差异靠 #if os(macOS) / #if os(iOS) 分支。
+# 生成工程：
+#   cd ios && xcodegen generate
+# 注意：本机若在 src/ 里新增 .swift 文件，必须重新跑一次 xcodegen generate 才会进工程。
+#
+# 产物名：AnniePlayerIOS.app（target / scheme: AnniePlayerIOS）
+# bundle id：com.annie.player.ios
+
+name: AnniePlayerIOS
+
+options:
+  bundleIdPrefix: com.annie.player
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  developmentLanguage: zh-Hans
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    # 签名策略（2026-11-11 改）：
+    #   · 真机部署走自动签名（-allowProvisioningUpdates + 你的 Apple ID），需要签名开关打开，
+    #     所以这里**不再全局关签名**；
+    #   · 模拟器和未签名 IPA 由 build-sim.sh / build-ipa.sh 显式传 CODE_SIGNING_ALLOWED=NO。
+    ENABLE_BITCODE: "NO"
+    CLANG_ENABLE_MODULES: "YES"
+    SWIFT_STRICT_CONCURRENCY: minimal
+
+packages:
+  MelismaKit:
+    url: https://github.com/kmgcc/melismakit.git
+    from: "1.0.0"
+
+targets:
+  AnniePlayerIOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+
+    sources:
+      # 与 macOS 共用同一份源码（只加 Swift，不加平台专属文件）
+      - path: ../src
+        name: src
+        type: group
+        includes:
+          - "*.swift"
+        excludes:
+          # 2026-11-14 / 12-04：这些文件只给 macOS 目标用（AppKit / CoreAudio / 独占输出），
+          #   旧 pbxproj 一直没把它们加进 iOS target；重新 xcodegen 会把它们带进来 → 编不过。
+          #   以旧工程（/tmp/pbxproj.bak 时期）的实际包含列表为准补齐。
+          - "BitPerfectEngine.swift"
+          - "AudioPostProcess.swift"
+          - "GlobalHotkeys.swift"
+          - "RemoteControl.swift"
+          - "SACDISO.swift"
+          - "StreamDspTap.swift"
+          - "VST3Chain.swift"
+      # 前端资源：folder reference（蓝文件夹），整个 web/ 原样拷进 bundle 根目录，
+      # 运行时用 Bundle.main.url(forResource: "web") 拿到目录。
+      - path: ../web
+        name: web
+        type: folder
+        buildPhase: resources
+      # App 图标（2026-11-12）：苹果版图标，1024 单尺寸 + AppIcon 资源目录
+      - path: Icons
+        name: Icons
+        type: group
+        buildPhase: resources
+      - path: Assets.xcassets
+
+    settings:
+      base:
+        PRODUCT_NAME: AnniePlayer
+        PRODUCT_BUNDLE_IDENTIFIER: com.annie.player.v1
+        # ⚠️ 2026-12-04：这个宏决定 App 用「原生 V1 根控制器」还是「网页壳」。
+        #   旧 pbxproj 里是手写在 buildSettings 里的，project.yml 没有 → 一跑 xcodegen 就丢，
+        #   表现为整个 App 变成网页 UI（播放页/列表面板全不见）。必须留在这里。
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: V1_NATIVE
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # 免费个人团队（Apple ID 自动签名），2026-11-11 在 Xcode 里选过一次团队后确定
+        DEVELOPMENT_TEAM: "8WL5P8FT8A"
+        CODE_SIGN_STYLE: Automatic
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.0.0"
+        # 不允许 App 图标缺失时打包失败（当前还没有 iOS Asset Catalog）
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        # 允许 Swift 代码里 import 的框架由 autolink 自动链接，下面再显式声明一遍
+        OTHER_LDFLAGS: "-ObjC"
+      configs:
+        # Debug：不优化，保留调试 dylib
+        Debug:
+          SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+          ENABLE_DEBUG_DYLIB: "YES"
+        # Release：真机分发包必须关掉 debug dylib 和预览资源，走全模块优化
+        #   （否则 IPA 里会多出 AnniePlayer.debug.dylib / __preview.dylib，包体虚大）
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+          SWIFT_COMPILATION_MODE: wholemodule
+          ENABLE_DEBUG_DYLIB: "NO"
+          ENABLE_PREVIEWS: "NO"
+
+    dependencies:
+      - target: AnniePlayerWidget
+      - package: MelismaKit
+        product: MelismaKit
+      - package: MelismaKit
+        product: MelismaModel
+      - package: MelismaKit
+        product: MelismaFormats
+      - package: MelismaKit
+        product: MelismaBackground
+      - package: MelismaKit
+        product: MelismaControls
+      - package: MelismaKit
+        product: MelismaStage
+      - sdk: WebKit.framework
+      - sdk: UIKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: MediaPlayer.framework
+      - sdk: Network.framework
+      - sdk: Security.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreGraphics.framework
+      - sdk: Foundation.framework
+
+  # 灵动岛 / 锁屏实时活动扩展
+  AnniePlayerWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.2"
+    sources:
+      - path: Widget
+        name: Widget
+      - path: ../src/AnnieActivityAttributes.swift
+        name: shared
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: 安妮播放器
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: AnniePlayerWidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.annie.player.v1.widget
+        # 版本号必须与主 App 一致（否则打包会报 CFBundleVersion mismatch）
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SKIP_INSTALL: "YES"
+        DEVELOPMENT_TEAM: "8WL5P8FT8A"
+        CODE_SIGN_STYLE: Automatic
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+
+schemes:
+  AnniePlayerIOS:
+    build:
+      targets:
+        AnniePlayerIOS: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

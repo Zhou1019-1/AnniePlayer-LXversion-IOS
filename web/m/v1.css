@@ -1,0 +1,186 @@
+/* ============================================================================
+ * 安妮 V1 · 只有播放页
+ * 设计口径（照 Apple Music 的做法）：
+ *   · 只允许有限的常量档位：间距 4/8/12/16/20/24/32/40，字号 11/13/15/17/22/28
+ *   · 圆角只用两档：卡片 12、胶囊 999
+ *   · 动效只用两条曲线：spring(0.28, 0.9) 和 ease-out(0.18)
+ *   · 材质只用系统级观感：封面模糊底 + 半透明黑遮罩 + 文字用系统色阶
+ * 目标：先把"精致度"做出来，逻辑一丁点都不碰主版本。
+ * ========================================================================== */
+
+:root {
+  /* 间距 */
+  --s1: 4px;  --s2: 8px;  --s3: 12px; --s4: 16px;
+  --s5: 20px; --s6: 24px; --s7: 32px; --s8: 40px;
+  /* 字号 */
+  --t1: 11px; --t2: 13px; --t3: 15px; --t4: 17px; --t5: 22px; --t6: 28px;
+  /* 圆角 */
+  --r-card: 12px; --r-pill: 999px;
+  /* 颜色（跟随系统深浅） */
+  --fg: #000;
+  --fg2: rgba(0, 0, 0, .55);
+  --fg3: rgba(0, 0, 0, .35);
+  --line: rgba(0, 0, 0, .12);
+  --accent: #fa2d55;
+  /* 动效 */
+  --spring: cubic-bezier(.22, 1, .36, 1);
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #fff;
+    --fg2: rgba(255, 255, 255, .62);
+    --fg3: rgba(255, 255, 255, .38);
+    --line: rgba(255, 255, 255, .16);
+  }
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: #000;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", system-ui, sans-serif;
+  color: var(--fg);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- 背景：封面放大 + 模糊 + 暗化（AM 的做法：背景就是封面本身） ---------- */
+.bg { position: fixed; inset: 0; overflow: hidden; background: #101014; }
+.bg-img {
+  position: absolute; inset: -20%;
+  background-size: cover; background-position: center;
+  filter: blur(48px) saturate(1.5);
+  transform: scale(1.15);
+  opacity: .9;
+  transition: background-image .3s linear;
+}
+.bg-scrim {
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(120% 80% at 50% 0%, rgba(0,0,0,.10) 0%, rgba(0,0,0,.45) 60%, rgba(0,0,0,.72) 100%),
+    linear-gradient(180deg, rgba(0,0,0,.30) 0%, rgba(0,0,0,.62) 100%);
+}
+
+/* ---------- 页面骨架 ---------- */
+.np {
+  position: relative; z-index: 1;
+  height: 100%; display: flex; flex-direction: column;
+  padding: calc(var(--safe-t) + var(--s3)) var(--s6) calc(var(--safe-b) + var(--s4));
+  color: #fff;
+  /* 整块（封面+歌名+进度+按键）竖向居中，顶栏和页脚各自贴边（AM 的构图） */
+  justify-content: center;
+}
+
+/* 顶栏：收起箭头 / 来源 / 更多 */
+.np-top {
+  position: absolute; left: var(--s4); right: var(--s4);
+  top: calc(var(--safe-t) + var(--s2));
+  display: flex; align-items: center; justify-content: space-between;
+  height: 44px;
+}
+.chev, .more {
+  width: 40px; height: 40px; border: 0; border-radius: var(--r-pill);
+  background: transparent; color: rgba(255,255,255,.9);
+  font-size: 20px; line-height: 1; display: grid; place-items: center;
+}
+.chev:active, .more:active { background: rgba(255,255,255,.14); }
+.np-src {
+  font-size: var(--t1); letter-spacing: .04em;
+  color: rgba(255,255,255,.62); text-transform: none;
+}
+
+/* ---------- 封面 ---------- */
+.art-wrap {
+  flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0 0 var(--s4);
+}
+.art {
+  position: relative;
+  width: min(86vw, 372px);
+  aspect-ratio: 1 / 1;
+  border-radius: var(--r-card);
+  overflow: hidden;
+  background: rgba(255,255,255,.08);
+  box-shadow: 0 24px 60px rgba(0,0,0,.45), 0 2px 6px rgba(0,0,0,.3);
+  transform: scale(1);
+  transition: transform .32s var(--spring), opacity .2s var(--ease);
+}
+.art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.art-empty {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  color: rgba(255,255,255,.34);
+  background: linear-gradient(160deg, rgba(255,255,255,.10) 0%, rgba(255,255,255,.03) 55%, rgba(0,0,0,.18) 100%);
+}
+/* 播放/暂停时封面轻微缩放（AM 的细节：歌词页/暂停态会用尺寸表达状态） */
+body.paused .art { transform: scale(.94); }
+
+/* ---------- 标题区 ---------- */
+.meta { flex: none; padding: 0 var(--s1) var(--s2); }
+.title {
+  margin: 0;
+  font-size: var(--t5); line-height: 1.22; font-weight: 600;
+  letter-spacing: -.01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.artist {
+  margin: var(--s1) 0 0;
+  font-size: var(--t5); line-height: 1.22;
+  color: var(--accent);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---------- 进度条 ---------- */
+.scrub { flex: none; padding: var(--s2) var(--s1) 0; }
+.scrubber {
+  -webkit-appearance: none; appearance: none;
+  width: 100%; height: 22px; margin: 0; background: transparent;
+}
+.scrubber::-webkit-slider-runnable-track {
+  height: 3px; border-radius: 2px;
+  background: rgba(255,255,255,.28);
+}
+.scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 12px; height: 12px; border-radius: 50%;
+  background: #fff; margin-top: -4.5px;
+  box-shadow: 0 1px 3px rgba(0,0,0,.4);
+  transition: transform .16s var(--ease);
+}
+.scrubber:active::-webkit-slider-thumb { transform: scale(1.25); }
+.times {
+  display: flex; justify-content: space-between;
+  font-size: var(--t1); color: rgba(255,255,255,.55);
+  font-variant-numeric: tabular-nums;
+  padding: 0 2px;
+}
+
+/* ---------- 传输键 ---------- */
+.transport {
+  flex: none;
+  display: flex; align-items: center; justify-content: center; gap: var(--s7);
+  padding: var(--s5) 0 var(--s4);
+}
+.tr {
+  width: 56px; height: 56px; border: 0; border-radius: var(--r-pill);
+  background: transparent; color: #fff;
+  display: grid; place-items: center;
+  transition: transform .16s var(--ease), background .16s var(--ease);
+}
+.tr:active { transform: scale(.9); background: rgba(255,255,255,.10); }
+.tr.main { width: 72px; height: 72px; }
+
+/* ---------- 底部 ---------- */
+.np-foot {
+  position: absolute; left: 0; right: 0;
+  bottom: calc(var(--safe-b) + var(--s2));
+  display: flex; justify-content: center;
+}
+.hint {
+  font-size: var(--t1); color: rgba(255,255,255,.42);
+  letter-spacing: .02em;
+}

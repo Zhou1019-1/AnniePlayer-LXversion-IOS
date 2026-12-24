@@ -1,0 +1,159 @@
+/* ==========================================================================
+ * iOS 适配层（2026-11-11）
+ *
+ * 桌面版 UI 是「顶栏 + 侧栏 240px + 内容 + 歌词面板 360px」的三栏布局，
+ * 这套规则只在 html.ios 下生效，iPhone / iPad 分别处理：
+ *
+ *   · iPhone（html.ios.ios-phone）：单列，侧栏变抽屉、歌词变全屏浮层，
+ *     顶栏压缩（去掉封面/音量/窗口按钮），列表隐掉专辑/时长列
+ *   · iPad（html.ios.ios-tablet）：保留侧栏（280px），内容单列，歌词浮层
+ *
+ * 桌面端一个字节都不受影响：所有选择器都以 html.ios 开头。
+ * 触屏交互：hover 才出现的按钮改成常显，按钮加大到 44px 触摸目标。
+ * ========================================================================== */
+
+/* ---------- 通用：触屏与安全区 ---------- */
+html.ios {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+html.ios body { overscroll-behavior: none; }
+html.ios button,
+html.ios .am-nav,
+html.ios .am-tr,
+html.ios .am-tbtn { touch-action: manipulation; }
+
+/* 桌面端靠 hover 才显示的按钮，在触屏上永远看不见 → 常显 */
+html.ios .am-mini-btn { opacity: 1 !important; }
+html.ios .am-nav .am-nav-del { opacity: 1 !important; }
+html.ios .am-tr .am-row-more { opacity: 1 !important; }
+html.ios .am-cover-play { opacity: 1 !important; }
+
+/* 抽屉遮罩（由 ios-shell.js 注入） */
+#ios-scrim {
+  position: absolute; inset: 0; z-index: 65;
+  background: rgba(0, 0, 0, .45);
+  opacity: 0; pointer-events: none;
+  transition: opacity .2s ease;
+}
+html.ios.ios-drawer #ios-scrim { opacity: 1; pointer-events: auto; }
+
+/* 抽屉开关（由 ios-shell.js 注入到顶栏最左侧） */
+#ios-drawer-btn { flex: none; }
+
+/* ==========================================================================
+ * iPhone
+ * ========================================================================== */
+html.ios-phone .am-topbar {
+  height: auto;
+  min-height: 56px;
+  padding: calc(env(safe-area-inset-top) + 6px) 8px 6px 8px;
+  gap: 4px;
+}
+html.ios-phone .am-transport { gap: 2px; }
+html.ios-phone .am-transport .am-tbtn { width: 38px; height: 38px; border-radius: 10px; }
+html.ios-phone .am-tbtn.am-play { width: 46px; height: 46px; font-size: 26px; }
+html.ios-phone .am-tbtn { width: 34px; height: 34px; font-size: 17px; }
+html.ios-phone .am-topbar .am-tbtn > svg { width: 17px !important; height: 17px !important; }
+html.ios-phone .am-topbar .am-transport .am-tbtn > svg { width: 22px !important; height: 22px !important; }
+/* 顶栏中央：只留标题 + 细进度，去掉封面和音量，右侧工具按钮换行会挤爆 */
+html.ios-phone .am-np { max-width: none; flex: 1 1 auto; min-width: 60px; gap: 2px; }
+html.ios-phone .am-np-cover { display: none; }
+html.ios-phone .am-np-title { font-size: 12px; }
+html.ios-phone .am-np-sub { display: none; }
+html.ios-phone .am-np-time { width: 30px; font-size: 9px; }
+html.ios-phone .am-np-progrow { gap: 5px; }
+html.ios-phone .am-vol { display: none; }
+html.ios-phone .am-winbtns { display: none !important; }
+/* 右侧工具按钮：允许横向滑动，放不下就滑，不换行 */
+html.ios-phone .am-tb-right {
+  gap: 0; overflow-x: auto; overflow-y: hidden;
+  flex: 0 1 auto; scrollbar-width: none;
+}
+html.ios-phone .am-tb-right::-webkit-scrollbar { display: none; }
+
+/* 主体：内容占满，侧栏改抽屉 */
+html.ios .am-body { position: relative; overflow: hidden; }
+html.ios-phone .am-side {
+  position: absolute; top: 0; bottom: 0; left: 0;
+  width: 84%; max-width: 330px;
+  z-index: 70;
+  transform: translateX(-102%);
+  transition: transform .26s cubic-bezier(.22, 1, .36, 1);
+  box-shadow: 0 0 40px rgba(0, 0, 0, .5);
+  padding-bottom: calc(env(safe-area-inset-bottom) + 10px);
+}
+html.ios-phone.ios-drawer .am-side { transform: translateX(0); }
+html.ios-phone .am-content {
+  padding: 12px 12px calc(env(safe-area-inset-bottom) + 28px);
+}
+html.ios-phone .am-view-h { font-size: 21px; }
+html.ios-phone .am-side .am-nav { padding: 11px 10px; }
+
+/* 歌词面板：iPhone 上改全屏浮层 */
+html.ios-phone .am-lyrics {
+  position: absolute; inset: 0;
+  width: 100% !important;
+  z-index: 66;
+  border: 0;
+  /* 全屏浮层必须是实底：桌面那套 0.72 半透明磨砂在手机上会把下层内容透出来，
+     看起来像「整个界面蒙了一层白纱」 */
+  background: var(--am-bg);
+  backdrop-filter: var(--am-blur); -webkit-backdrop-filter: var(--am-blur);
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+html.ios-phone #am-root:not(.am-lyr-on) .am-lyrics { display: none; }
+html.ios-phone .am-lyr-scroll { padding: 42vh 18px; }
+html.ios-phone .am-lyr-line { font-size: calc(19px * var(--am-lyr-scale, 1)); }
+
+/* 列表：手机宽度不够，隐掉专辑 / 时长列，重分剩余宽度 */
+html.ios-phone .am-table th:nth-child(4),
+html.ios-phone .am-table td:nth-child(4),
+html.ios-phone .am-table th:nth-child(5),
+html.ios-phone .am-table td:nth-child(5) { display: none; }
+html.ios-phone .am-table th:nth-child(1),
+html.ios-phone .am-table td:nth-child(1) { width: 11%; }
+html.ios-phone .am-table th:nth-child(2),
+html.ios-phone .am-table td:nth-child(2) { width: 40%; }
+html.ios-phone .am-table th:nth-child(3),
+html.ios-phone .am-table td:nth-child(3) { width: 24%; }
+html.ios-phone .am-table td { font-size: 12px; }
+html.ios-phone .am-table .am-tr { min-height: 46px; }
+
+/* 专辑/歌单网格：两列就够，别挤成一条一条 */
+html.ios-phone .am-album-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 16px 10px; }
+html.ios-phone .am-pl-head { gap: 14px; }
+html.ios-phone .am-pl-cover,
+html.ios-phone .am-pl-cover-ph { width: 108px; height: 108px; }
+
+/* 沉浸式 / 迷你模式：手机上没有「窗口」概念，直接用全屏沉浸 */
+html.ios-phone .am-imm-main { grid-template-columns: 1fr !important; }
+html.ios-phone .am-imm-cover { width: min(76vw, 420px) !important; }
+html.ios-phone .am-imm-vinyl .am-imm-main { grid-template-columns: 1fr !important; }
+
+/* ==========================================================================
+ * iPad
+ * ========================================================================== */
+html.ios-tablet .am-side { width: 280px; }
+html.ios-tablet .am-content { padding: 18px 22px calc(env(safe-area-inset-bottom) + 32px); }
+html.ios-tablet .am-topbar {
+  height: auto;
+  min-height: 64px;
+  padding: calc(env(safe-area-inset-top) + 10px) 16px 8px 16px;
+}
+html.ios-tablet .am-winbtns { display: none !important; }
+html.ios-tablet .am-lyrics { width: 320px; }
+html.ios-tablet .am-imm-main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+
+/* 图标字体：iOS 上 Unicode 符号默认走 emoji 字形（蓝色方块）。
+   font-variant-emoji: text 让它们回到文本字形；JS 侧另外补 VS15 兜底。 */
+html.ios .am-tbtn,
+html.ios .am-nav-ico,
+html.ios .am-lyr-fold,
+html.ios .am-lyr-set,
+html.ios .am-mini-btn,
+html.ios .am-btn {
+  font-variant-emoji: text;
+}
