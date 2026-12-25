@@ -3659,7 +3659,29 @@ final class V1RootController: UITabBarController, UIGestureRecognizerDelegate {
         tabBar.standardAppearance = ap
         tabBar.scrollEdgeAppearance = ap
         tabBar.tintColor = .label
+        applyFestiveTint()
+        NotificationCenter.default.addObserver(self, selector: #selector(onFestiveChanged),
+                                               name: V1FestiveEffect.changedNotification, object: nil)
+    }
 
+    @objc private func onFestiveChanged() {
+        DispatchQueue.main.async { self.applyFestiveTint() }
+    }
+
+    /// 节日效果开启时，底栏选中图标/文字变红（跨年彩带为金色）
+    private func applyFestiveTint() {
+        let sel: UIColor = V1FestiveEffect.iconTint ?? .label
+        let ap = UITabBarAppearance()
+        ap.configureWithDefaultBackground()
+        for item in [ap.stackedLayoutAppearance, ap.inlineLayoutAppearance, ap.compactInlineLayoutAppearance] {
+            item.normal.iconColor = UIColor.secondaryLabel
+            item.normal.titleTextAttributes = [.foregroundColor: UIColor.secondaryLabel]
+            item.selected.iconColor = sel
+            item.selected.titleTextAttributes = [.foregroundColor: sel]
+        }
+        tabBar.standardAppearance = ap
+        tabBar.scrollEdgeAppearance = ap
+        tabBar.tintColor = sel
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -18824,6 +18846,16 @@ final class V1FestiveEffect {
     private var overlay: UIView?
 
     static var current: String { UserDefaults.standard.string(forKey: key) ?? "" }
+    static let changedNotification = Notification.Name("v1FestiveChanged")
+    /// 节日模式下变红的图标主色
+    static var iconTint: UIColor? {
+        switch current {
+        case "snow": return UIColor(red: 1.0, green: 0.16, blue: 0.22, alpha: 1)
+        case "confetti": return UIColor(red: 1.0, green: 0.78, blue: 0.20, alpha: 1)
+        case "lanterns": return UIColor(red: 1.0, green: 0.16, blue: 0.18, alpha: 1)
+        default: return nil
+        }
+    }
     static func displayName(_ v: String) -> String {
         switch v {
         case "snow": return "圣诞 · 飘雪"
@@ -18834,7 +18866,10 @@ final class V1FestiveEffect {
     }
 
     func apply() {
-        DispatchQueue.main.async { [weak self] in self?.applyNow() }
+        DispatchQueue.main.async { [weak self] in
+            self?.applyNow()
+            NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+        }
     }
 
     private func applyNow() {
@@ -18885,6 +18920,18 @@ final class V1FestiveOverlayView: UIView {
             (s as NSString).draw(at: CGPoint(x: size * 0.2, y: size * 0.2), withAttributes: attr)
         }
     }
+    private func softDotImage(size: CGFloat = 22) -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { ctx in
+            let cg = ctx.cgContext
+            let colors = [UIColor.white.withAlphaComponent(0.95).cgColor,
+                          UIColor.white.withAlphaComponent(0.0).cgColor] as CFArray
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                let c = CGPoint(x: size / 2, y: size / 2)
+                cg.drawRadialGradient(g, startCenter: c, startRadius: 0,
+                                      endCenter: c, endRadius: size / 2, options: [])
+            }
+        }
+    }
     private func squareImage(_ color: UIColor, size: CGFloat = 14) -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { ctx in
             ctx.cgContext.setFillColor(color.cgColor)
@@ -18895,19 +18942,35 @@ final class V1FestiveOverlayView: UIView {
     private func makeCells() -> [CAEmitterCell] {
         switch kind {
         case "snow":
-            let c = CAEmitterCell()
-            c.contents = emojiImage("❄️", size: 26).cgImage
-            c.birthRate = 1.6
-            c.lifetime = 16; c.lifetimeRange = 5
-            c.velocity = 45; c.velocityRange = 25
-            c.emissionRange = .pi / 7
-            c.yAcceleration = 14
-            c.xAcceleration = 4
-            c.spin = 0.5; c.spinRange = 0.8
-            c.scale = 0.55; c.scaleRange = 0.35
-            c.alphaRange = 0.35
-            c.alphaSpeed = -0.01
-            return [c]
+            var cells: [CAEmitterCell] = []
+            // 主体：柔白小圆点（像真雪一样密一点、慢一点）
+            let dot = CAEmitterCell()
+            dot.contents = softDotImage().cgImage
+            dot.birthRate = 7
+            dot.lifetime = 18; dot.lifetimeRange = 6
+            dot.velocity = 42; dot.velocityRange = 22
+            dot.emissionRange = .pi / 8
+            dot.yAcceleration = 12
+            dot.xAcceleration = 5
+            dot.scale = 0.85; dot.scaleRange = 0.8
+            dot.alphaRange = 0.45
+            dot.alphaSpeed = -0.008
+            dot.spin = 0.2; dot.spinRange = 0.4
+            cells.append(dot)
+            // 点缀：少量雪花片
+            let fl = CAEmitterCell()
+            fl.contents = emojiImage("❄️", size: 26).cgImage
+            fl.birthRate = 0.7
+            fl.lifetime = 16; fl.lifetimeRange = 5
+            fl.velocity = 40; fl.velocityRange = 20
+            fl.emissionRange = .pi / 9
+            fl.yAcceleration = 10
+            fl.xAcceleration = 4
+            fl.spin = 0.4; fl.spinRange = 0.7
+            fl.scale = 0.5; fl.scaleRange = 0.3
+            fl.alphaRange = 0.4
+            cells.append(fl)
+            return cells
         case "confetti":
             let colors: [UIColor] = [.systemRed, .systemYellow, .systemGreen, .systemBlue, .systemPurple, .systemOrange]
             return colors.map { col in

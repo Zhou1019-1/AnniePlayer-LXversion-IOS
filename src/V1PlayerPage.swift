@@ -478,6 +478,14 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
         let ctlViews: [UIView] = [progressBar, elapsed, remain, prevBtn, playBtn, nextBtn,
                                   volume, volLow, volHigh, tools, progressHit, volumeHit]
         ctlViews.forEach { $0.transform = .identity }
+        // 节日模式：星标 / 更多 / 底栏工具图标变红（跨年金色）
+        let festTint = V1FestiveEffect.iconTint
+        star.tintColor = festTint ?? UIColor.white.withAlphaComponent(0.86)
+        more.tintColor = festTint ?? UIColor.white.withAlphaComponent(0.86)
+        for v in tools.arrangedSubviews {
+            if let b = v as? UIButton { b.tintColor = festTint ?? .white }
+            else if let rp = v as? AVRoutePickerView { rp.tintColor = festTint ?? UIColor.white.withAlphaComponent(0.62) }
+        }
         bgImage.frame = bounds
         dim.frame = bounds
 
