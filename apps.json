@@ -13,20 +13,20 @@
       "subtitle": "AM 风格音乐播放器（iOS）",
       "localizedDescription": "安妮播放器 iOS v1.0.0 正式版：AM 风格主页、MelismaKit 逐字歌词、洛雪音源、远程热更新活动/主题、多平台账号网页登录。IPA 未签名，安装时由自签工具用自己的证书签名。",
       "iconURL": "https://raw.githubusercontent.com/Zhou1019-1/AnniePlayer-LXversion-IOS/main/ios/Icons/Icon-1024.png",
-      "version": "1.0.0",
-      "versionDate": "2026-12-25T15:40:00+08:00",
-      "versionDescription": "v1.0.0 正式版",
-      "downloadURL": "https://github.com/Zhou1019-1/AnniePlayer-LXversion-IOS/releases/download/v1.0.0/annie-player-ios-arm64-1.0.0.ipa",
-      "size": 9600168,
-      "sha256": "ca9b5eaf66e0d58d6402d3f93e04cc71e94942a37162057b6b8488008a9de7cc",
+      "version": "1.0.1",
+      "versionDate": "2026-12-25T21:10:00+08:00",
+      "versionDescription": "v1.0.1 正式版",
+      "downloadURL": "https://github.com/Zhou1019-1/AnniePlayer-LXversion-IOS/releases/download/v1.0.1/annie-player-ios-arm64-1.0.1.ipa",
+      "size": 9699703,
+      "sha256": "1123cf9226a60f3680b0d2d202ee4465d7552fd9f6bcbc0e83fb86cad2161230",
       "versions": [
         {
-          "version": "1.0.0",
-          "date": "2026-12-25T15:40:00+08:00",
-          "downloadURL": "https://github.com/Zhou1019-1/AnniePlayer-LXversion-IOS/releases/download/v1.0.0/annie-player-ios-arm64-1.0.0.ipa",
-          "size": 9600168,
-          "sha256": "ca9b5eaf66e0d58d6402d3f93e04cc71e94942a37162057b6b8488008a9de7cc",
-          "localizedDescription": "v1.0.0 正式版"
+          "version": "1.0.1",
+          "date": "2026-12-25T21:10:00+08:00",
+          "downloadURL": "https://github.com/Zhou1019-1/AnniePlayer-LXversion-IOS/releases/download/v1.0.1/annie-player-ios-arm64-1.0.1.ipa",
+          "size": 9699703,
+          "sha256": "1123cf9226a60f3680b0d2d202ee4465d7552fd9f6bcbc0e83fb86cad2161230",
+          "localizedDescription": "v1.0.1 正式版"
         }
       ]
     }
