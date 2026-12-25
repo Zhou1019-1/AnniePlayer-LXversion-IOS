@@ -1,4 +1,13 @@
 {
   "campaigns": [],
-  "themes": []
+  "themes": [],
+  "update": {
+    "version": "1.0.1beta4",
+    "ipa": "https://github.com/Zhou1019-1/AnniePlayer-LXversion-IOS/releases/download/v1.0.1beta4/annie-player-ios-arm64-1.0.1beta4.ipa",
+    "sha256": "f771817e8be6d750456c18de35de71868cfe5f4fd0e2dd2f8d7400f33abafe6c",
+    "notes": "v1.0.1beta4 内测：飘雪效果 + 节日模式图标变红",
+    "devices": [
+      "E2464347-558A-4263-A7E0-78879095F3F3"
+    ]
+  }
 }
