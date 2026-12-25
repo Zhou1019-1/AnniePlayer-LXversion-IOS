@@ -87,8 +87,8 @@ targets:
         # 免费个人团队（Apple ID 自动签名），2026-11-11 在 Xcode 里选过一次团队后确定
         DEVELOPMENT_TEAM: "8WL5P8FT8A"
         CODE_SIGN_STYLE: Automatic
-        CURRENT_PROJECT_VERSION: "11"
-        MARKETING_VERSION: "1.0.1beta4"
+        CURRENT_PROJECT_VERSION: "37"
+        MARKETING_VERSION: "1.0.1beta30"
         # 不允许 App 图标缺失时打包失败（当前还没有 iOS Asset Catalog）
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
         # 允许 Swift 代码里 import 的框架由 autolink 自动链接，下面再显式声明一遍
@@ -151,8 +151,8 @@ targets:
         PRODUCT_NAME: AnniePlayerWidget
         PRODUCT_BUNDLE_IDENTIFIER: com.annie.player.ios.widget
         # 版本号必须与主 App 一致（否则打包会报 CFBundleVersion mismatch）
-        MARKETING_VERSION: "1.0.1beta4"
-        CURRENT_PROJECT_VERSION: "11"
+        MARKETING_VERSION: "1.0.1beta30"
+        CURRENT_PROJECT_VERSION: "37"
         SKIP_INSTALL: "YES"
         DEVELOPMENT_TEAM: "8WL5P8FT8A"
         CODE_SIGN_STYLE: Automatic

@@ -1252,8 +1252,11 @@ final class AudioEngine: ObservableObject {
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             let t = min(1, (CACurrentMediaTime() - t0) / seconds)
-            old.volume = base * Float(1 - t)
-            new.volume = base * Float(t)
+            // AutoMix：等功率交叉曲线（cos/sin），两首功率相加恒为 1，过渡中间不会塌音量
+            let a = Float(cos(Double(t) * .pi / 2))
+            let b = Float(sin(Double(t) * .pi / 2))
+            old.volume = base * a
+            new.volume = base * b
             // 每 0.5 秒打一行，便于核对曲线（真机上可看 Console）
             self.xfadeTicks += 1
             if self.xfadeTicks % 15 == 0 {

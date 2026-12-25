@@ -519,14 +519,17 @@ import MelismaFormats
 final class V1MelismaLyricsView: UIView {
     private let controller = LyricsController()
     private var host: UIHostingController<AnyView>?
+    /// 沉浸态布局用的 focusPosition（nil = 库默认 0.32）
+    private var focusOverride: Double?
     private var lastLines: [V1LyricLine] = []
     private(set) var document: LyricsDocument?
 
     var onSeek: ((TimeInterval) -> Void)?
     var onTapBlank: (() -> Void)?
     var onInteract: (() -> Void)?
-    /// 手指开始拖歌词 / 松手（MelismaKit 的 began / ended）
+    /// 手指开始拖歌词 / 拖动中 / 松手（MelismaKit 的 began / changed / ended）
     var onScrollBegan: (() -> Void)?
+    var onScrollChanged: ((CGFloat) -> Void)?
     var onScrollEnded: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -540,10 +543,28 @@ final class V1MelismaLyricsView: UIView {
         var cfg = LyricsConfiguration()
         // 播放页背景永远是暗色（主色压暗），强制白字调色板；不跟随系统浅色（浅色会变暗字看不见）
         cfg.appearance.palette = .dark
-        // 默认延后 3 秒（用户实测平台歌词整体提前 3 秒）；用户可在播放页菜单里调
+        // 歌词延迟默认 0 秒（用户可在播放页菜单里调）
         let savedOff = UserDefaults.standard.object(forKey: "v1.pref.lyricOffset") as? Double
-        cfg.behavior.timing.trackOffset = savedOff ?? 4.0
+        cfg.behavior.timing.trackOffset = savedOff ?? 0.0
+        cfg.layout.focusPosition = focusOverride
         return cfg
+    }
+
+    /// 沉浸时只向下扩展未播放区域：调整 focusPosition，让当前高亮行在屏幕上保持原位
+    func setFocusPosition(_ p: Double?) {
+        if focusOverride == p { return }
+        focusOverride = p
+        guard let h = host else { return }
+        if let lv = Self.findLyricsView(in: h.view) {
+            var cfg = lv.configuration
+            cfg.layout.focusPosition = p
+            lv.configuration = cfg
+        }
+    }
+    private static func findLyricsView(in v: UIView) -> LyricsView? {
+        if let lv = v as? LyricsView { return lv }
+        for s in v.subviews { if let f = findLyricsView(in: s) { return f } }
+        return nil
     }
 
     /// 改歌词延迟后重建宿主（保留 document 在 controller 里）
@@ -562,6 +583,7 @@ final class V1MelismaLyricsView: UIView {
             }
             .onUserScroll { [weak self] ev in
                 if ev.phase == .began { self?.onScrollBegan?() }
+                else if ev.phase == .changed { self?.onScrollChanged?(CGFloat(ev.delta)) }
                 else if ev.phase == .ended { self?.onScrollEnded?() }
             }
         let h = UIHostingController(rootView: AnyView(player))

@@ -292,6 +292,8 @@ final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
         updateNowPlayingInfo()
         np.notePlayed(song: currentSong, title: np.title, artist: np.artist)
         np.song = currentSong
+        np.queue = songs
+        np.queueIndex = index
         np.primeCover()          // 切歌即备缩略图：播放页封面从第一帧就该在
         // AM-DOWN-83：引擎里没装载任何东西时（刚启动 / 恢复展示态），不要用 0 覆盖已保存的进度
         if AudioEngine.shared.duration > 0 {
@@ -348,10 +350,16 @@ final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
         // AM-DOWN-83：重启后第一次打开播放页，只恢复「播放态」的**显示**（歌名/歌手/封面/进度），
         //   不自动播放、不去取播放地址。用户按播放键时才真正 load + play。
         //   （旧行为：这里直接 load → AudioEngine.play，等于一打开就从头放歌，且丢掉上次进度。）
-        songs = [saved]
-        baseSongs = [saved]
+        if np.queue.count > 1, np.queueIndex >= 0, np.queueIndex < np.queue.count {
+            songs = np.queue
+            baseSongs = np.queue
+            index = np.queueIndex
+        } else {
+            songs = [saved]
+            baseSongs = [saved]
+            index = 0
+        }
         currentSong = saved
-        index = 0
         page.songTitle = (saved["title"] as? String) ?? (saved["name"] as? String) ?? "未知曲目"
         page.songArtist = (saved["artist"] as? String) ?? (saved["singer"] as? String) ?? "未知歌手"
         page.queue = songs
@@ -395,7 +403,7 @@ final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
         guard let pan = g as? UIPanGestureRecognizer else { return true }
         let v = pan.velocity(in: view)
         guard v.y > 0, abs(v.y) > abs(v.x) else { return false }
-        if page.pane == .list { return false }     // 列表态不抢滚动
+        if page.isPaneScrollable { return false }  // 歌词/列表态不抢滚动（歌词里下拉=退出沉浸，不是收起播放页）
         return true
     }
 
@@ -483,6 +491,7 @@ final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
     }
     private func goPrev() { Task { await load(index: index - 1) } }
     private func goNext() { Task { await load(index: index + 1) } }
+    func remotePrevTrack() { goPrev() }
 
     private func seek(_ ratio: Double) {
         let engine = AudioEngine.shared
@@ -930,9 +939,33 @@ final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
         let batchId = String(Int(Date().timeIntervalSince1970))
         recBatchId = batchId
         Task { [weak self] in
-            let batch = await V1RecommendService.shared.makeBatch(seedSong: seed,
+            var batch = await V1RecommendService.shared.makeBatch(seedSong: seed,
                                                                   excludeKeys: exclude,
-                                                                  limit: 10)
+                                                                  limit: 10, relaxed: true)
+            if batch.count < 3 {
+                // ∞ 电台兜底：makeBatch 推不出来时，按当前歌手/歌名搜一批补上
+                let artist = V1RecNorm.artist(of: seed)
+                let kw = artist.isEmpty ? V1RecNorm.title(of: seed) : artist
+                if !kw.isEmpty {
+                    let rows = await KugouService.shared.search(keyword: kw, page: 1, limit: 30)
+                    let want = V1RecNorm.text(artist)
+                    for row in rows {
+                        var s = V1SongNorm.norm(row)
+                        let k = V1RecNorm.key(s)
+                        if exclude.contains(k) { continue }
+                        if batch.contains(where: { V1RecNorm.key($0.song) == k }) { continue }
+                        if !want.isEmpty {
+                            let a = V1RecNorm.text(V1RecNorm.artist(V1RecNorm.artist(of: s)))
+                            if !a.contains(want) { continue }
+                        }
+                        s["fromRecommend"] = true
+                        s["recStrategy"] = "radio"
+                        s["recReason"] = "电台 · 相似"
+                        batch.append(V1RecItem(song: s, reason: "电台 · 相似", strategy: "radio", score: 0.1))
+                        if batch.count >= 10 { break }
+                    }
+                }
+            }
             await MainActor.run {
                 guard let self else { return }
                 self.recAppending = false
@@ -1018,21 +1051,31 @@ final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
+    /// 有本地 BPM 特征就按 8 拍算淡入时长（3–12 秒），没有就用默认 6 秒
+    private func autoMixFadeSeconds(for nextSong: [String: Any]) -> Double {
+        var bpm = V1AudioFeatureStore.shared.feature(for: nextSong)?.bpm ?? 0
+        if bpm <= 0 { bpm = V1AudioFeatureStore.shared.feature(for: currentSong)?.bpm ?? 0 }
+        guard bpm > 0 else { return crossfadeSeconds }
+        return min(12, max(3, 8 * 60.0 / bpm))
+    }
+
     /// 快到结尾时把下一首淡进来
     private func maybeStartCrossfade() {
         guard crossfadeOn, !crossfading, !needsLoad, songs.count > 1 else { return }
         let e = AudioEngine.shared
-        guard e.isPlaying, e.duration > crossfadeSeconds + 1 else { return }
+        guard e.isPlaying else { return }
         if repeatMode == 1 { return }                               // 单曲循环不换歌
         let cur = index
         let next = (cur + 1) % songs.count
         if next == 0 && repeatMode == 2 { return }                  // 单次列表放完就停
-        guard e.currentTime >= e.duration - crossfadeSeconds, e.currentTime < e.duration - 0.15 else { return }
+        let fadeSec = autoMixFadeSeconds(for: songs[next])
+        guard e.duration > fadeSec + 1 else { return }
+        guard e.currentTime >= e.duration - fadeSec, e.currentTime < e.duration - 0.15 else { return }
         guard let xf = xfNext, xf.index == next else { return }
         // 现签直链会过期：超过 4 分钟就别用，退回普通切歌
         guard CACurrentMediaTime() - xf.at < 240 else { xfNext = nil; return }
         crossfading = true
-        let ok = AudioEngine.shared.playCrossfade(path: xf.url, startAt: 0, seconds: crossfadeSeconds)
+        let ok = AudioEngine.shared.playCrossfade(path: xf.url, startAt: 0, seconds: fadeSec)
         xfNext = nil
         barLog("xfade start next=\(next) ok=\(ok)")
         if ok { adoptCrossfadedTrack(next) }
@@ -1212,7 +1255,14 @@ final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
     // MARK: - 从播放页打开专辑 / 歌手（不依赖 tab 的导航栈）
 
     private func openAlbumPage(id: String, name: String, artist: String) {
-        let vc = V1AlbumController(albumId: id, name: name, artist: artist)
+        // 走新版专辑详情页（和发现/分类/搜索里的专辑同一套 V1PlaylistDetailController）
+        var aid = id
+        let provider = (currentSong["provider"] as? String) ?? ""
+        if provider == "wy", !aid.hasPrefix("wy:") { aid = "wy:" + aid }   // 网易云歌曲里的 albumId 是纯数字
+        let cover = (currentSong["cover"] as? String) ?? (currentSong["img"] as? String) ?? ""
+        var it = ShelfItem(kind: .album, id: aid, title: name, subtitle: artist, artwork: cover)
+        it.raw = currentSong
+        let vc = V1PlaylistDetailController(item: it)
         presentPage(vc)
     }
 
@@ -1459,7 +1509,7 @@ final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
             }
         })
         func currentLyricOff() -> Double {
-            (UserDefaults.standard.object(forKey: "v1.pref.lyricOffset") as? Double) ?? 4.0
+            (UserDefaults.standard.object(forKey: "v1.pref.lyricOffset") as? Double) ?? 0.0
         }
         func setLyricOff(_ delta: Double, absolute: Bool = false) {
             let cur = currentLyricOff()
@@ -1479,7 +1529,7 @@ final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
             UIAction(title: "延后 0.5 秒", image: UIImage(systemName: "plus.circle")) { _ in setLyricOff(0.5) },
             UIAction(title: "延后 1 秒", image: UIImage(systemName: "plus.circle")) { _ in setLyricOff(1) },
             UIAction(title: "延后 2 秒", image: UIImage(systemName: "plus.circle")) { _ in setLyricOff(2) },
-            UIAction(title: "重置为 +4 秒（默认）", image: UIImage(systemName: "arrow.counterclockwise")) { _ in setLyricOff(4, absolute: true) },
+            UIAction(title: "重置为 0 秒（默认）", image: UIImage(systemName: "arrow.counterclockwise")) { _ in setLyricOff(0, absolute: true) },
         ])
         let menu = UIMenu(children: [quick, main, lyricMenu, UIMenu(title: "", options: .displayInline, children: [sleepMenu])])
         if #available(iOS 16.0, *) { menu.preferredElementSize = .medium }

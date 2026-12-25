@@ -225,6 +225,9 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
     private var currentLyricIndexForScroll = -1
     // MARK: 歌词沉浸态（照搬上一代播放页的规则：进歌词满 3s + 播放中 + 2s 无操作 → 收起控件）
     private var lyricsImmersive = false
+    private var appliedFocusPos: Double? = nil
+    private var scrollAccum: CGFloat = 0
+    private let lyricsClipMask = CALayer()
     /// 面板切换过渡：上一帧的封面框 / 待播动画标志
     private var lastCoverRectForAnim: CGRect = .zero
     private var paneAnimPending = false
@@ -434,16 +437,31 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
         lyricsView.onTapBlank = { [weak self] in self?.toggleLyricsImmersive() }
         lyricsView.onScrollBegan = { [weak self] in
             guard let self else { return }
-            if self.pane == .lyrics || self.pane == .lyricsPure {
-                self.immersiveTimer?.invalidate(); self.immersiveTimer = nil
-                if !self.lyricsImmersive { self.setLyricsImmersive(true) }
+            guard self.pane == .lyrics || self.pane == .lyricsPure else { return }
+            self.immersiveTimer?.invalidate(); self.immersiveTimer = nil
+            self.scrollAccum = 0
+        }
+        lyricsView.onScrollChanged = { [weak self] delta in
+            guard let self else { return }
+            guard self.pane == .lyrics || self.pane == .lyricsPure else { return }
+            self.scrollAccum += delta
+            // 普通模式：上拉（delta 为正 → 后面的歌词）= 进沉浸；沉浸：下拉（delta 为负）= 回普通
+            // 只改布局，不碰歌词自己的拖动，保证拖动不被打断
+            if !self.lyricsImmersive, self.scrollAccum >= 26 {
+                self.setLyricsImmersive(true)
+                self.scrollAccum = 0
+            } else if self.lyricsImmersive, self.scrollAccum <= -26 {
+                self.setLyricsImmersive(false)
+                self.scrollAccum = 0
             }
         }
         lyricsView.onScrollEnded = { [weak self] in
             guard let self else { return }
-            if self.lyricsImmersive { self.setLyricsImmersive(false) }
-            self.lyricsEnteredAt = CACurrentMediaTime()   // 松手后重新计时
-            self.armImmersiveTimer()
+            // 松手不退出沉浸（只有下拉才退出）；普通模式松手后重新计时自动进沉浸
+            if !self.lyricsImmersive {
+                self.lyricsEnteredAt = CACurrentMediaTime()
+                self.armImmersiveTimer()
+            }
         }
         addSubview(lyricsView)
 
@@ -478,13 +496,12 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
         let ctlViews: [UIView] = [progressBar, elapsed, remain, prevBtn, playBtn, nextBtn,
                                   volume, volLow, volHigh, tools, progressHit, volumeHit]
         ctlViews.forEach { $0.transform = .identity }
-        // 节日模式：星标 / 更多 / 底栏工具图标变红（跨年金色）
-        let festTint = V1FestiveEffect.iconTint
-        star.tintColor = festTint ?? UIColor.white.withAlphaComponent(0.86)
-        more.tintColor = festTint ?? UIColor.white.withAlphaComponent(0.86)
+        // 主题效果不改原本图标颜色：星标 / 更多 / 底栏工具图标保持原来的白色
+        star.tintColor = UIColor.white.withAlphaComponent(0.86)
+        more.tintColor = UIColor.white.withAlphaComponent(0.86)
         for v in tools.arrangedSubviews {
-            if let b = v as? UIButton { b.tintColor = festTint ?? .white }
-            else if let rp = v as? AVRoutePickerView { rp.tintColor = festTint ?? UIColor.white.withAlphaComponent(0.62) }
+            if let b = v as? UIButton { b.tintColor = .white }
+            else if let rp = v as? AVRoutePickerView { rp.tintColor = UIColor.white.withAlphaComponent(0.62) }
         }
         bgImage.frame = bounds
         dim.frame = bounds
@@ -604,20 +621,48 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
         lyricsEmpty.isHidden = true
         lyricsView.isHidden = !lyricsVisible
         if lyricsVisible {
+            var visibleH: CGFloat = 0
             if pure {
                 lyricsView.frame = CGRect(x: 24, y: safeTop + 60, width: W - 48, height: H - safeTop - 120)
+                visibleH = lyricsView.bounds.height
             } else if landscape {
-                // 横屏歌词（对照 AM）：封面留左，歌词占右列，从标题下方铺到工具栏上方
+                // 横屏歌词：封面留左，歌词占右列。框常驻「沉浸高度」不变，切换沉浸只改可见裁切 mask，
+                // 避免 MelismaKit 的 touchScroll 因 bounds 变化 cancelMotion → 拖动被中断。
                 let lTop = artistLabel.frame.maxY + 16
-                let lBottom = lyricsImmersive ? H - safeBottom - 16 : toolsY - 24
+                let tallBottom = H - safeBottom - 16
+                let lBottomNormal = toolsY - 24
                 lyricsView.frame = CGRect(x: colX, y: lTop, width: colW,
-                                          height: max(100, lBottom - lTop))
+                                          height: max(100, tallBottom - lTop))
+                let hN = max(1, lBottomNormal - lTop)
+                let hI = max(1, tallBottom - lTop)
+                applyLyricFocus(0.32 * hN / hI)
+                visibleH = lyricsImmersive ? hI : hN
             } else {
-                // 竖屏歌词：顶栏下方 → 进度条上方，左右留 20pt
+                // 竖屏歌词：顶栏下方起，框常驻到屏幕底部；普通模式只显示到进度条上方（mask 裁切）
                 let lTop = headerY + compactSide + 16
-                let lBottom = lyricsImmersive ? H - safeBottom - 16 : progY - 8
-                lyricsView.frame = CGRect(x: 20, y: lTop, width: W - 40, height: max(80, lBottom - lTop))
+                let tallBottom = H - safeBottom - 16
+                let lBottomNormal = progY - 8
+                lyricsView.frame = CGRect(x: 20, y: lTop, width: W - 40,
+                                          height: max(80, tallBottom - lTop))
+                let hN = max(1, lBottomNormal - lTop)
+                let hI = max(1, tallBottom - lTop)
+                applyLyricFocus(0.32 * hN / hI)
+                visibleH = lyricsImmersive ? hI : hN
             }
+            if lyricsView.layer.mask !== lyricsClipMask {
+                lyricsClipMask.backgroundColor = UIColor.black.cgColor
+                lyricsView.layer.mask = lyricsClipMask
+            }
+            let mf = CGRect(x: 0, y: 0, width: lyricsView.bounds.width, height: max(1, visibleH))
+            if lyricsClipMask.frame != mf {
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.30)
+                lyricsClipMask.frame = mf
+                CATransaction.commit()
+            }
+            // 歌词框常驻到屏幕底部 → 控件压到它上面，普通模式下控件区不被歌词框盖住
+            [progressBar, elapsed, remain, prevBtn, playBtn, nextBtn,
+             volume, volLow, volHigh, progressHit, volumeHit, tools].forEach { bringSubviewToFront($0) }
             // 转屏：不做自定义帧动画。系统转屏期间 layoutSubviews 会多次进入，
             //   之前那套「先复位到旧框再动画」会把歌词框/alpha 留在中间态 ⇒ 横屏内容区消失。
             //   这里只保证最终状态确定：位置=当前布局算出的目标，alpha=1
@@ -729,9 +774,19 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
     // MARK: - 背景明暗 → 文字颜色（AM-DOWN-90）
     /// 深色背景 ⇒ 白字；浅色背景 ⇒ 黑字。页面背景是封面模糊图 + 28% 黑蒙版，与系统主题无关。
     private func applyTone() {
-        let light = V1Tone.isLight(image: bgImage.image, dimAlpha: 0.28)
-        nameLabel.textColor = V1Tone.primary(lightBackground: light)
-        artistLabel.textColor = V1Tone.artist(lightBackground: light)
+        // 播放页文字常驻白色带阴影（不再按背景明暗自适应变黑）；浅色背景也能看清
+        let shadow = UIColor.black.cgColor
+        for l in [nameLabel, artistLabel, elapsed, remain] {
+            l.textColor = .white
+            l.layer.shadowColor = shadow
+            l.layer.shadowOpacity = 0.55
+            l.layer.shadowRadius = 4
+            l.layer.shadowOffset = CGSize(width: 0, height: 1)
+            l.layer.masksToBounds = false
+        }
+        artistLabel.textColor = UIColor.white.withAlphaComponent(0.86)
+        elapsed.textColor = UIColor.white.withAlphaComponent(0.6)
+        remain.textColor = UIColor.white.withAlphaComponent(0.6)
     }
 
     // MARK: - 绘制
@@ -861,6 +916,13 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
     private func toggleLyricsImmersive() {
         setLyricsImmersive(!lyricsImmersive)
         armImmersiveTimer()
+    }
+
+    /// 让高亮行在屏幕上的位置不随歌词框高度变化：focusPosition = 原焦点高度 / 新高度
+    private func applyLyricFocus(_ p: Double?) {
+        if appliedFocusPos == p { return }
+        appliedFocusPos = p
+        lyricsView.setFocusPosition(p)
     }
 
     func setLyricsImmersive(_ on: Bool) {

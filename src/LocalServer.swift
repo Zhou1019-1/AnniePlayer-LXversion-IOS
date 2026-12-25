@@ -90,6 +90,12 @@ final class LocalServer {
                                             clientHost: Self.clientHost(conn), conn: conn)
                 return
             }
+            #elseif os(iOS)
+            if V1RemoteServer.shared.canHandle(rawPath) {
+                V1RemoteServer.shared.handle(method: method, path: path, query: query,
+                                             clientHost: Self.clientHost(conn), conn: conn)
+                return
+            }
             #endif
             if path == "/__test/eval" || path.hasPrefix("/__test/") {
                 if ProcessInfo.processInfo.environment["ANNIE_TEST"] == "1" {

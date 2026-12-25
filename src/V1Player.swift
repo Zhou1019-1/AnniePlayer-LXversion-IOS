@@ -20,6 +20,8 @@ import MediaPlayer
 import AVKit
 import WebKit
 import CoreImage
+import Network
+import Darwin
 
 /// 浅色 / 深色双模式的自适应颜色工具（2026-11-27 主题改造）
 /// · v1Fill：半透明填充。深色用白色叠加，浅色用黑色叠加，两边都能看出来
@@ -573,6 +575,9 @@ final class V1NowPlaying {
     var song: [String: Any] = [:]
     var position: Double = 0
     var duration: Double = 0
+    /// 上次的播放队列与当前下标（重启后续上整个播放列表）
+    var queue: [[String: Any]] = []
+    var queueIndex: Int = 0
     private let stateKey = "v1.nowplaying.json"
 
     private var primingURL: URL?
@@ -596,7 +601,8 @@ final class V1NowPlaying {
 
     func persistState() {
         let o: [String: Any] = ["song": song, "title": title, "artist": artist,
-                                "position": position, "duration": duration]
+                                "position": position, "duration": duration,
+                                "queue": queue, "index": queueIndex]
         if let d = try? JSONSerialization.data(withJSONObject: o) {
             UserDefaults.standard.set(d, forKey: stateKey)
         }
@@ -610,6 +616,8 @@ final class V1NowPlaying {
         artist = (o["artist"] as? String) ?? (song["singer"] as? String) ?? ""
         position = (o["position"] as? Double) ?? 0
         duration = (o["duration"] as? Double) ?? 0
+        queue = (o["queue"] as? [[String: Any]]) ?? []
+        queueIndex = (o["index"] as? Int) ?? 0
         // 封面按上次的地址拉一次，迷你条启动就有图
         if let s = (song["cover"] as? String) ?? (song["img"] as? String), let u = URL(string: s) {
             URLSession.shared.dataTask(with: u) { [weak self] data, _, _ in
@@ -3670,7 +3678,8 @@ final class V1RootController: UITabBarController, UIGestureRecognizerDelegate {
 
     /// 节日效果开启时，底栏选中图标/文字变红（跨年彩带为金色）
     private func applyFestiveTint() {
-        let sel: UIColor = V1FestiveEffect.iconTint ?? .label
+        // 主题效果只做背景/粒子，不改原本的图标配色（保持白/黑原色）
+        let sel: UIColor = .label
         let ap = UITabBarAppearance()
         ap.configureWithDefaultBackground()
         for item in [ap.stackedLayoutAppearance, ap.inlineLayoutAppearance, ap.compactInlineLayoutAppearance] {
@@ -4851,6 +4860,22 @@ final class V1RootController: UITabBarController, UIGestureRecognizerDelegate {
     /// AM-DOWN-91：迷你条上的下一首——按需创建播放页，再切歌（队列只有一首时用最近播放兜底）。
     private func barNext() {
         ensurePlayerChild().nextFromBar()
+    }
+
+    // MARK: 手机遥控（局域网被遥控，V1RemoteServer 调用）
+    func remotePlayPause() { barTogglePlay() }
+    func remoteNextTrack() { barNext() }
+    func remotePrevTrack() { ensurePlayerChild().remotePrevTrack() }
+    func remotePlayPath(_ p: String) {
+        let tracks = (LibraryStore.shared.librarySnapshot()["tracks"] as? [[String: Any]]) ?? []
+        guard let t = tracks.first(where: { (($0["path"] as? String) ?? "") == p }) else {
+            V1Toast.show("资料库里找不到这首歌")
+            return
+        }
+        let norm = V1SongNorm.norm(t)
+        V1PendingSong.shared.song = norm
+        V1PendingSong.shared.queue = [norm]
+        playPendingInBackground()
     }
 
     /// 2026-12-01：只起播、不弹播放页（从歌手页/专辑页点歌时用；用户要求留在原页面）
@@ -6068,7 +6093,7 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
         case 1: return 9
         case 2: return 4
         case 3: return 6
-        case 4: return 4                              // 版本 / 开源许可 / 更新日志 / 设备标识
+        case 4: return 6                              // 版本 / 开源许可 / 更新日志 / 设备标识 / 遥控电脑·安卓 / 手机遥控（被遥控）
         case 5: return 2 + sourceItems.count          // 导入本地 / 在线导入 / 已导入音源
         case 6: return platformAccounts.count         // 网易云 / QQ / 酷我 / 酷狗 账号
         default: return 2
@@ -6137,7 +6162,8 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
             cell.detailTextLabel?.text = d.string(forKey: appearanceKey) ?? "深色"
         case (2, 3):
             cell.textLabel?.text = "节日效果"
-            cell.detailTextLabel?.text = V1FestiveEffect.displayName(V1FestiveEffect.current)
+            let nm = V1FestiveEffect.displayName(V1FestiveEffect.current)
+            cell.detailTextLabel?.text = V1FestiveEffect.isManual ? nm : "自动 · " + nm
         case (3, 0):
             cell.textLabel?.text = "下载位置"
             cell.detailTextLabel?.text = "点击查看"
@@ -6213,10 +6239,18 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
                 cell.accessoryType = .disclosureIndicator
                 let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
                 cell.detailTextLabel?.text = "v\(v)"
-            } else {
+            } else if indexPath.row == 3 {
                 cell.textLabel?.text = "设备标识"
                 let id = V1iOSUpdater.deviceID
                 cell.detailTextLabel?.text = String(id.prefix(8)) + "…"
+            } else if indexPath.row == 4 {
+                cell.textLabel?.text = "遥控电脑 / 安卓"
+                cell.detailTextLabel?.text = "填地址+配对码"
+                cell.accessoryType = .disclosureIndicator
+            } else {
+                cell.textLabel?.text = "手机遥控（被遥控）"
+                cell.detailTextLabel?.text = V1RemoteServer.shared.enabled ? "开 · 码 \(V1RemoteServer.shared.code)" : "关"
+                cell.accessoryType = .disclosureIndicator
             }
         }
         return cell
@@ -6290,6 +6324,67 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
             UserDefaults.standard.set(dict, forKey: "v1.accounts")
             self?.table.reloadData()
             V1Toast.show(v.isEmpty ? "已退出\(acc.name)" : "已保存\(acc.name)账号凭据")
+        })
+        present(a, animated: true)
+    }
+
+    /// 手机遥控（iOS 被遥控）：开/关、看地址+配对码、重置配对码
+    private func remoteServerMenu() {
+        let sv = V1RemoteServer.shared
+        if !sv.enabled {
+            let info = sv.setEnabled(true)
+            let urls = (info["urls"] as? [String]) ?? []
+            let msg = "同一 Wi-Fi 下，用手机/电脑浏览器打开下面地址，输入 6 位配对码：\n\n" + sv.code
+                + "\n\n" + (urls.isEmpty ? "没有取到局域网地址（确认已连上 Wi-Fi）" : urls.joined(separator: "\n"))
+            let a = UIAlertController(title: "手机遥控已开启", message: msg, preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "好", style: .cancel))
+            present(a, animated: true)
+        } else {
+            let info = sv.info()
+            let urls = (info["urls"] as? [String]) ?? []
+            let msg = "配对码 \(sv.code)\n" + (urls.isEmpty ? "没有取到局域网地址" : urls.joined(separator: "\n"))
+            let a = UIAlertController(title: "手机遥控（局域网）", message: msg, preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "关闭", style: .destructive) { [weak self] _ in
+                _ = sv.setEnabled(false)
+                self?.table.reloadData()
+            })
+            a.addAction(UIAlertAction(title: "重置配对码", style: .default) { [weak self] _ in
+                _ = sv.regenCode()
+                self?.table.reloadData()
+            })
+            a.addAction(UIAlertAction(title: "取消", style: .cancel))
+            present(a, animated: true)
+        }
+        table.reloadData()
+    }
+
+    /// iOS 当遥控器：打开 Windows/安卓上「设置 → 手机遥控」提供的 /remote 页面（填地址 + 配对码）
+    private func openRemoteDeviceControl() {
+        let a = UIAlertController(title: "遥控电脑 / 安卓",
+                                  message: "填电脑或安卓上「设置 → 手机遥控」显示的地址和 6 位配对码（同一个 Wi-Fi）。",
+                                  preferredStyle: .alert)
+        a.addTextField { tf in
+            tf.placeholder = "地址 IP:端口（如 192.168.3.101:52718）"
+            tf.autocapitalizationType = .none
+            tf.autocorrectionType = .no
+            tf.keyboardType = .URL
+        }
+        a.addTextField { tf in
+            tf.placeholder = "配对码（6 位）"
+            tf.keyboardType = .numberPad
+        }
+        a.addAction(UIAlertAction(title: "取消", style: .cancel))
+        a.addAction(UIAlertAction(title: "连接", style: .default) { [weak self] _ in
+            var addr = (a.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = (a.textFields?.last?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !addr.isEmpty, !code.isEmpty else { V1Toast.show("地址和配对码都要填"); return }
+            if !addr.lowercased().hasPrefix("http") { addr = "http://" + addr }
+            if !addr.contains("/remote") { addr += "/remote" }
+            guard let u = URL(string: addr + "?code=" + code) else { V1Toast.show("地址格式不对"); return }
+            let vc = V1RemoteControlWebController(url: u, title: "遥控")
+            let nav = UINavigationController(rootViewController: vc)
+            nav.modalPresentationStyle = .pageSheet
+            self?.present(nav, animated: true)
         })
         present(a, animated: true)
     }
@@ -6477,13 +6572,15 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
                 a.addAction(UIAlertAction(title: "取消", style: .cancel))
                 presentSheet(a, from: tableView, at: indexPath)
             } else if indexPath.row == 3 {
-                let cur = V1FestiveEffect.current
+                let curKey = V1FestiveEffect.isManual ? V1FestiveEffect.current : "__auto__"
                 let a = UIAlertController(title: "节日效果",
-                                          message: "先手动开关确认效果；确认没问题后再改按日期自动开启",
+                                          message: "自动 = 按远程配置里的主题日期自动开启（圣诞飘雪 / 跨年烟花 / 新春灯笼）；手动选择只在本机覆盖",
                                           preferredStyle: .actionSheet)
-                for (v, t) in [("", "关闭"), ("snow", "圣诞 · 飘雪"), ("confetti", "跨年 · 彩带"), ("lanterns", "新春 · 灯笼")] {
-                    a.addAction(UIAlertAction(title: (v == cur ? "✓ " : "") + t, style: .default) { _ in
-                        UserDefaults.standard.set(v, forKey: V1FestiveEffect.key)
+                let opts: [(String, String)] = [("__auto__", "自动（按日期）"), ("", "关闭"), ("snow", "圣诞 · 飘雪"), ("fireworks", "跨年 · 烟花"), ("lanterns", "新春 · 灯笼金粉"), ("bokeh", "梦幻 · 光斑")]
+                for (v, t) in opts {
+                    a.addAction(UIAlertAction(title: (v == curKey ? "✓ " : "") + t, style: .default) { _ in
+                        if v == "__auto__" { UserDefaults.standard.removeObject(forKey: V1FestiveEffect.key) }
+                        else { UserDefaults.standard.set(v, forKey: V1FestiveEffect.key) }
                         V1FestiveEffect.shared.apply()
                         tableView.reloadData()
                     })
@@ -6574,6 +6671,10 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
             }
         } else if indexPath.section == 4, indexPath.row == 0 {
             checkiOSUpdate()
+        } else if indexPath.section == 4, indexPath.row == 5 {
+            remoteServerMenu()
+        } else if indexPath.section == 4, indexPath.row == 4 {
+            openRemoteDeviceControl()
         } else if indexPath.section == 4, indexPath.row == 3 {
             let id = V1iOSUpdater.deviceID
             UIPasteboard.general.string = id
@@ -18385,13 +18486,20 @@ final class V1NetEaseService {
 
     private func getJSON(_ url: String) async -> [String: Any]? {
         guard let u = URL(string: url) else { return nil }
-        var r = URLRequest(url: u)
-        r.timeoutInterval = 12
-        r.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
-        r.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
-        guard let (d, _) = try? await URLSession.shared.data(for: r),
-              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
-        return o
+        // 失败重试一次（首次启动网络刚起来时容易一次失败）
+        for attempt in 0..<2 {
+            var r = URLRequest(url: u)
+            r.timeoutInterval = 10
+            r.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
+            r.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+            if let (d, _) = try? await URLSession.shared.data(for: r),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                return o
+            }
+            fputs("[NET] getJSON 失败 attempt=\(attempt) \(url)\n", stderr)
+            if attempt == 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
+        }
+        return nil
     }
 
     /// 按标签取歌单（playlist/list）
@@ -18845,22 +18953,30 @@ final class V1FestiveEffect {
     static let shared = V1FestiveEffect()
     private var overlay: UIView?
 
-    static var current: String { UserDefaults.standard.string(forKey: key) ?? "" }
+    /// 手动设置过（含手动"关闭"= 空串）就用手动；没设置过 = 自动：按 remote-config 里当前日期的 theme.effect
+    static var current: String {
+        if let v = UserDefaults.standard.object(forKey: key) as? String { return v }
+        if let th = V1RemoteConfig.shared.activeTheme(), let e = th["effect"] as? String, !e.isEmpty { return e }
+        return ""
+    }
+    static var isManual: Bool { UserDefaults.standard.object(forKey: key) != nil }
     static let changedNotification = Notification.Name("v1FestiveChanged")
     /// 节日模式下变红的图标主色
     static var iconTint: UIColor? {
         switch current {
         case "snow": return UIColor(red: 1.0, green: 0.16, blue: 0.22, alpha: 1)
-        case "confetti": return UIColor(red: 1.0, green: 0.78, blue: 0.20, alpha: 1)
+        case "confetti", "fireworks": return UIColor(red: 1.0, green: 0.78, blue: 0.20, alpha: 1)
         case "lanterns": return UIColor(red: 1.0, green: 0.16, blue: 0.18, alpha: 1)
+        case "bokeh": return UIColor(red: 1.0, green: 0.45, blue: 0.62, alpha: 1)
         default: return nil
         }
     }
     static func displayName(_ v: String) -> String {
         switch v {
         case "snow": return "圣诞 · 飘雪"
-        case "confetti": return "跨年 · 彩带"
-        case "lanterns": return "新春 · 灯笼"
+        case "confetti", "fireworks": return "跨年 · 烟花"
+        case "lanterns": return "新春 · 灯笼金粉"
+        case "bokeh": return "梦幻 · 光斑"
         default: return "关闭"
         }
     }
@@ -18872,133 +18988,1617 @@ final class V1FestiveEffect {
         }
     }
 
+    private let bgTag = 0xF35721
     private func applyNow() {
         overlay?.removeFromSuperview()
         overlay = nil
+        removeBackgroundFireworks()
         let kind = Self.current
         guard !kind.isEmpty else { return }
+        if kind == "fireworks" {
+            installBackgroundFireworks()
+            return
+        }
         guard let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .flatMap({ $0.windows }).first(where: { $0.isKeyWindow })
             ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
                 .flatMap({ $0.windows }).first else { return }
-        let v = V1FestiveOverlayView(frame: win.bounds, kind: kind)
+        let v: UIView
+        if kind == "fireworks" || kind == "confetti" {
+            v = V1ConfettiOverlayView(frame: win.bounds, kind: kind)
+        } else {
+            v = V1FestiveOverlayView(frame: win.bounds, kind: kind)
+        }
         v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         win.addSubview(v)
         overlay = v
     }
+    // MARK: - 烟花（背景层，在内容后面炸）
+
+    private func removeBackgroundFireworks() {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let ws = scene as? UIWindowScene else { continue }
+            for w in ws.windows { removeTagged(in: w) }
+        }
+    }
+    private func removeTagged(in v: UIView) {
+        if v.tag == bgTag { v.removeFromSuperview(); return }
+        for sub in v.subviews { removeTagged(in: sub) }
+    }
+    private func installBackgroundFireworks() {
+        let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .flatMap({ $0.windows }).first(where: { $0.isKeyWindow })
+            ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .flatMap({ $0.windows }).first
+        guard let win else { return }
+        var roots: [UIViewController] = []
+        if let tab = win.rootViewController as? UITabBarController {
+            for vc in (tab.viewControllers ?? []) {
+                if let nav = vc as? UINavigationController, let first = nav.viewControllers.first {
+                    roots.append(first)
+                } else { roots.append(vc) }
+            }
+            if let nav = tab.selectedViewController as? UINavigationController, let top = nav.topViewController {
+                roots.append(top)
+            } else if let sel = tab.selectedViewController {
+                roots.append(sel)
+            }
+        } else if let r = win.rootViewController {
+            roots.append(r)
+        }
+        for vc in roots {
+            let v = vc.view!
+            if v.viewWithTag(bgTag) == nil {
+                let fw = V1FireworkBackgroundView(frame: v.bounds)
+                fw.tag = bgTag
+                fw.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                v.insertSubview(fw, at: 0)
+            }
+        }
+    }
 }
 
 final class V1FestiveOverlayView: UIView {
-    private let emitter = CAEmitterLayer()
     private let kind: String
+    private struct P {
+        var x: CGFloat = 0, y: CGFloat = 0
+        var vx: CGFloat = 0, vy: CGFloat = 0
+        var size: CGFloat = 4
+        var alpha: CGFloat = 1
+        var phase: CGFloat = 0
+        var rot: CGFloat = 0, vrot: CGFloat = 0
+        var baseX: CGFloat = 0
+        var amp: CGFloat = 0, freq: CGFloat = 1
+        var life: CGFloat = 0, maxLife: CGFloat = 0
+        var color: UIColor = .white
+        var shape: Int = 0        // 0 圆点 1 雪花 2 光斑 3 金粉 4 灯笼 5 彩带 6 烟花火星
+    }
+    private var ps: [P] = []
+    private var link: CADisplayLink?
+    private var lastT: CFTimeInterval = 0
+    private var t: CGFloat = 0
+    private var burstTimer: CGFloat = 0.8
+    private static let palette: [UIColor] = [
+        UIColor(red: 1.0, green: 0.84, blue: 0.40, alpha: 1),
+        UIColor(red: 1.0, green: 0.45, blue: 0.52, alpha: 1),
+        UIColor(red: 0.55, green: 0.85, blue: 1.0, alpha: 1),
+        UIColor(red: 1.0, green: 0.62, blue: 0.25, alpha: 1),
+        UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1),
+        UIColor(red: 0.72, green: 0.55, blue: 1.0, alpha: 1),
+    ]
 
     init(frame: CGRect, kind: String) {
         self.kind = kind
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = .clear
-        emitter.emitterShape = .line
-        emitter.birthRate = 1
-        layer.addSublayer(emitter)
-        emitter.emitterCells = makeCells()
-        layoutSubviews()
+        isOpaque = false
+        contentMode = .redraw
+        seed()
+        let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        l.preferredFramesPerSecond = 30
+        l.add(to: .main, forMode: .common)
+        link = l
     }
     required init?(coder: NSCoder) { fatalError() }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        emitter.frame = bounds
-        emitter.emitterPosition = CGPoint(x: bounds.midX, y: -16)
-        emitter.emitterSize = CGSize(width: bounds.width, height: 1)
+    deinit { link?.invalidate() }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { link?.invalidate(); link = nil }
     }
 
-    private func emojiImage(_ s: String, size: CGFloat) -> UIImage {
-        let f = UIFont.systemFont(ofSize: size)
-        let r = UIGraphicsImageRenderer(size: CGSize(width: size * 1.4, height: size * 1.4))
-        return r.image { _ in
-            let attr: [NSAttributedString.Key: Any] = [.font: f]
-            (s as NSString).draw(at: CGPoint(x: size * 0.2, y: size * 0.2), withAttributes: attr)
-        }
-    }
-    private func softDotImage(size: CGFloat = 22) -> UIImage {
-        UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { ctx in
-            let cg = ctx.cgContext
-            let colors = [UIColor.white.withAlphaComponent(0.95).cgColor,
-                          UIColor.white.withAlphaComponent(0.0).cgColor] as CFArray
-            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
-                let c = CGPoint(x: size / 2, y: size / 2)
-                cg.drawRadialGradient(g, startCenter: c, startRadius: 0,
-                                      endCenter: c, endRadius: size / 2, options: [])
+    private func rnd(_ a: CGFloat, _ b: CGFloat) -> CGFloat { CGFloat.random(in: a...b) }
+
+    private func seed() {
+        let w = max(bounds.width, 390), h = max(bounds.height, 844)
+        switch kind {
+        case "snow":
+            for _ in 0..<85 {
+                var p = P()
+                let near = rnd(0, 1) < 0.35
+                p.baseX = rnd(-10, w + 10)
+                p.x = p.baseX
+                p.y = rnd(-40, h)
+                p.vy = near ? rnd(46, 92) : rnd(18, 42)
+                p.size = near ? rnd(4, 8.5) : rnd(1.6, 4.2)
+                p.alpha = near ? rnd(0.5, 0.9) : rnd(0.22, 0.52)
+                p.phase = rnd(0, 6.28)
+                p.freq = rnd(0.35, 1.0)
+                p.amp = near ? rnd(18, 46) : rnd(8, 24)
+                p.vrot = near ? rnd(-0.5, 0.5) : 0
+                p.shape = (near && p.size > 5.2) ? 1 : 0
+                ps.append(p)
+            }
+        case "bokeh":
+            for _ in 0..<28 {
+                var p = P()
+                p.x = rnd(-40, w + 40)
+                p.y = rnd(-40, h + 40)
+                p.vy = rnd(-16, -4)
+                p.vx = rnd(-5, 5)
+                p.size = rnd(24, 82)
+                p.alpha = rnd(0.06, 0.18)
+                p.phase = rnd(0, 6.28)
+                p.shape = 2
+                let cols: [UIColor] = [
+                    UIColor(red: 1, green: 0.84, blue: 0.70, alpha: 1),
+                    UIColor(red: 0.95, green: 0.70, blue: 0.90, alpha: 1),
+                    UIColor(red: 0.72, green: 0.85, blue: 1, alpha: 1),
+                    UIColor(red: 0.80, green: 0.95, blue: 0.80, alpha: 1),
+                ]
+                p.color = cols[Int(rnd(0, 3.99))]
+                ps.append(p)
+            }
+        case "lanterns":
+            for i in 0..<5 {
+                var p = P()
+                p.baseX = w * (CGFloat(i) + 0.65) / 5.3 + rnd(-16, 16)
+                p.x = p.baseX
+                p.y = rnd(48, 100)
+                p.size = rnd(46, 62)
+                p.alpha = 0.92
+                p.phase = rnd(0, 6.28)
+                p.freq = rnd(0.45, 0.8)
+                p.amp = rnd(8, 18)
+                p.shape = 4
+                ps.append(p)
+            }
+            for _ in 0..<45 {
+                var p = P()
+                p.baseX = rnd(0, w)
+                p.x = p.baseX
+                p.y = rnd(-20, h)
+                p.vy = rnd(14, 42)
+                p.size = rnd(1.2, 3.2)
+                p.alpha = rnd(0.25, 0.85)
+                p.phase = rnd(0, 6.28)
+                p.freq = rnd(0.4, 1.1)
+                p.amp = rnd(4, 14)
+                p.color = UIColor(red: 1, green: 0.80, blue: 0.36, alpha: 1)
+                p.shape = 3
+                ps.append(p)
+            }
+        default: // fireworks
+            burstTimer = 0.5
+            for _ in 0..<26 {
+                var p = P()
+                p.baseX = rnd(0, w)
+                p.x = p.baseX
+                p.y = rnd(-40, h)
+                p.vy = rnd(28, 62)
+                p.size = rnd(4, 8)
+                p.alpha = rnd(0.6, 0.95)
+                p.phase = rnd(0, 6.28)
+                p.freq = rnd(0.5, 1.2)
+                p.amp = rnd(10, 26)
+                p.shape = 5
+                p.rot = rnd(0, 6.28)
+                p.vrot = rnd(-3, 3)
+                p.color = Self.palette[Int(rnd(0, CGFloat(Self.palette.count) - 0.01))]
+                ps.append(p)
             }
         }
     }
-    private func squareImage(_ color: UIColor, size: CGFloat = 14) -> UIImage {
-        UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { ctx in
-            ctx.cgContext.setFillColor(color.cgColor)
-            ctx.cgContext.fill(CGRect(x: 0, y: 0, width: size, height: size))
+
+    @objc private func tick(_ l: CADisplayLink) {
+        let now = l.timestamp
+        let dt: CGFloat = lastT == 0 ? 0.033 : CGFloat(min(0.05, max(0.008, now - lastT)))
+        lastT = now
+        t += dt
+        update(dt: dt)
+        setNeedsDisplay()
+    }
+
+    private func update(dt: CGFloat) {
+        let w = bounds.width, h = bounds.height
+        if kind == "fireworks" {
+            burstTimer -= dt
+            if burstTimer <= 0 {
+                burstTimer = rnd(0.8, 1.8)
+                spawnBurst(w: w, h: h)
+            }
         }
+        var i = 0
+        while i < ps.count {
+            var p = ps[i]
+            if p.shape == 6 {
+                p.life += dt
+                p.x += p.vx * dt
+                p.y += p.vy * dt
+                p.vy += 62 * dt
+                if p.life > p.maxLife {
+                    ps.remove(at: i)
+                    continue
+                }
+            } else if p.shape == 2 {
+                p.x += p.vx * dt
+                p.y += p.vy * dt
+                if p.y < -90 { p.y = h + 50; p.x = rnd(-40, w + 40) }
+            } else {
+                p.y += p.vy * dt
+                p.x = p.baseX + sin(t * p.freq + p.phase) * p.amp
+                if p.shape == 0 || p.shape == 1 || p.shape == 5 { p.rot += p.vrot * dt }
+                if p.y > h + 50 {
+                    p.y = -30 - rnd(0, 80)
+                    p.baseX = rnd(-10, w + 10)
+                    p.x = p.baseX
+                }
+            }
+            ps[i] = p
+            i += 1
+        }
+    }
+
+    private func spawnBurst(w: CGFloat, h: CGFloat) {
+        let cx = rnd(w * 0.16, w * 0.84)
+        let cy = rnd(h * 0.10, h * 0.44)
+        let base = Self.palette[Int(rnd(0, CGFloat(Self.palette.count) - 0.01))]
+        let n = 44
+        for k in 0..<n {
+            var p = P()
+            let ang = CGFloat(k) / CGFloat(n) * 2 * .pi + rnd(-0.07, 0.07)
+            let sp = rnd(70, 210) * (rnd(0, 1) < 0.2 ? 0.55 : 1)
+            p.x = cx; p.y = cy
+            p.vx = cos(ang) * sp
+            p.vy = sin(ang) * sp
+            p.size = rnd(1.5, 3.2)
+            p.alpha = 1
+            p.maxLife = rnd(0.9, 1.6)
+            p.color = k % 4 == 0 ? Self.palette[Int(rnd(0, CGFloat(Self.palette.count) - 0.01))] : base
+            p.shape = 6
+            ps.append(p)
+        }
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        for p in ps {
+            var a = p.alpha
+            if p.shape == 6 { a *= max(0, 1 - p.life / max(0.01, p.maxLife)) }
+            if a <= 0.01 { continue }
+            switch p.shape {
+            case 0:
+                ctx.setFillColor(UIColor.white.withAlphaComponent(a).cgColor)
+                ctx.fillEllipse(in: CGRect(x: p.x - p.size / 2, y: p.y - p.size / 2, width: p.size, height: p.size))
+            case 1:
+                drawFlake(ctx, x: p.x, y: p.y, size: p.size * 2.5, alpha: a, rot: p.rot)
+            case 2:
+                drawGlow(ctx, center: CGPoint(x: p.x, y: p.y), radius: p.size, color: p.color.withAlphaComponent(a))
+            case 3:
+                let tw = 0.55 + 0.45 * sin(t * 2.4 + p.phase)
+                ctx.setFillColor(p.color.withAlphaComponent(a * tw).cgColor)
+                ctx.fillEllipse(in: CGRect(x: p.x - p.size / 2, y: p.y - p.size / 2, width: p.size, height: p.size))
+            case 4:
+                drawLantern(ctx, x: p.x, y: p.y, size: p.size, alpha: a,
+                            rot: sin(t * p.freq + p.phase) * 0.10, swayX: sin(t * p.freq + p.phase) * p.amp)
+            case 5:
+                ctx.saveGState()
+                ctx.translateBy(x: p.x, y: p.y)
+                ctx.rotate(by: p.rot)
+                ctx.setFillColor(p.color.withAlphaComponent(a).cgColor)
+                ctx.fill(CGRect(x: -p.size / 2, y: -p.size * 0.22, width: p.size, height: p.size * 0.44))
+                ctx.restoreGState()
+            default:
+                let ratio = max(0, 1 - p.life / max(0.01, p.maxLife))
+                let s = p.size * (0.5 + 0.5 * ratio)
+                ctx.setFillColor(p.color.withAlphaComponent(a * 0.25).cgColor)
+                ctx.fillEllipse(in: CGRect(x: p.x - s * 2, y: p.y - s * 2, width: s * 4, height: s * 4))
+                ctx.setFillColor(p.color.withAlphaComponent(a).cgColor)
+                ctx.fillEllipse(in: CGRect(x: p.x - s / 2, y: p.y - s / 2, width: s, height: s))
+            }
+        }
+    }
+
+    private func drawFlake(_ ctx: CGContext, x: CGFloat, y: CGFloat, size: CGFloat, alpha: CGFloat, rot: CGFloat) {
+        ctx.saveGState()
+        ctx.translateBy(x: x, y: y)
+        ctx.rotate(by: rot)
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(alpha).cgColor)
+        ctx.setLineWidth(max(0.6, size * 0.055))
+        ctx.setLineCap(.round)
+        let r = size / 2
+        for i in 0..<6 {
+            let ang = CGFloat(i) * .pi / 3
+            let dx = cos(ang), dy = sin(ang)
+            ctx.move(to: CGPoint(x: 0, y: 0))
+            ctx.addLine(to: CGPoint(x: dx * r, y: dy * r))
+            for f in [0.55, 0.8] {
+                let bx = dx * r * CGFloat(f), by = dy * r * CGFloat(f)
+                for s in [-1.0, 1.0] {
+                    let ba = ang + CGFloat(s) * 0.6
+                    ctx.move(to: CGPoint(x: bx, y: by))
+                    ctx.addLine(to: CGPoint(x: bx + cos(ba) * r * 0.22, y: by + sin(ba) * r * 0.22))
+                }
+            }
+        }
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawGlow(_ ctx: CGContext, center: CGPoint, radius: CGFloat, color: UIColor) {
+        let colors = [color.cgColor, color.withAlphaComponent(0).cgColor] as CFArray
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+            ctx.drawRadialGradient(g, startCenter: center, startRadius: 0,
+                                   endCenter: center, endRadius: radius, options: [])
+        }
+    }
+
+    private func drawLantern(_ ctx: CGContext, x: CGFloat, y: CGFloat, size: CGFloat, alpha: CGFloat, rot: CGFloat, swayX: CGFloat) {
+        let cx = x + swayX
+        ctx.saveGState()
+        ctx.setStrokeColor(UIColor(white: 0.85, alpha: alpha * 0.45).cgColor)
+        ctx.setLineWidth(1)
+        ctx.move(to: CGPoint(x: x, y: 0))
+        ctx.addLine(to: CGPoint(x: cx, y: y - size / 2))
+        ctx.strokePath()
+        ctx.translateBy(x: cx, y: y)
+        ctx.rotate(by: rot)
+        let body = CGRect(x: -size * 0.42, y: -size * 0.36, width: size * 0.84, height: size * 0.72)
+        ctx.setFillColor(UIColor(red: 0.86, green: 0.13, blue: 0.14, alpha: alpha).cgColor)
+        ctx.fillEllipse(in: body)
+        ctx.setFillColor(UIColor(red: 1, green: 0.45, blue: 0.3, alpha: alpha * 0.32).cgColor)
+        ctx.fillEllipse(in: CGRect(x: -size * 0.26, y: -size * 0.26, width: size * 0.22, height: size * 0.4))
+        ctx.setFillColor(UIColor(red: 0.95, green: 0.74, blue: 0.28, alpha: alpha).cgColor)
+        ctx.fill(CGRect(x: -size * 0.24, y: -size * 0.42, width: size * 0.48, height: size * 0.09))
+        ctx.fill(CGRect(x: -size * 0.24, y: size * 0.33, width: size * 0.48, height: size * 0.09))
+        ctx.setStrokeColor(UIColor(red: 0.95, green: 0.74, blue: 0.28, alpha: alpha).cgColor)
+        ctx.setLineWidth(max(1, size * 0.03))
+        for k in 0..<5 {
+            let fx = CGFloat(k - 2) * size * 0.045
+            ctx.move(to: CGPoint(x: fx, y: size * 0.42))
+            ctx.addLine(to: CGPoint(x: fx * 1.6, y: size * 0.42 + size * 0.28))
+        }
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+}
+
+// MARK: - 第三方：SwiftConfettiView（MIT）
+// 来源：https://github.com/ugurethemaydin/SwiftConfettiView
+// Copyright (c) 2019 Uğur Ethem AYDIN，MIT License（见 THIRDPARTY/SwiftConfettiView/LICENSE）
+// 说明：只拷贝了 SwiftConfettiView.swift 并改名为 V1ConfettiView，用于跨年烟花/彩带。
+//
+//  V1ConfettiView.swift
+//  V1ConfettiView
+//
+//  Created by Uğur Ethem AYDIN on 2019
+//
+
+import UIKit
+import QuartzCore
+import AVFoundation
+
+@MainActor
+public class V1ConfettiView: UIView {
+
+    public enum ConfettiType: @unchecked Sendable {
+        case confetti
+        case triangle
+        case star
+        case diamond
+        case image(UIImage)
+        case text(String)       // emoji: .text("🎉")
+        case sfSymbol(String)   // SF Symbol: .sfSymbol("star.fill")
+
+        // MARK: v1 migration shims — Xcode Fix-it: "Replace 'X' with 'x'"
+
+        @available(*, unavailable, renamed: "confetti")
+        case Confetti
+
+        @available(*, unavailable, renamed: "triangle")
+        case Triangle
+
+        @available(*, unavailable, renamed: "star")
+        case Star
+
+        @available(*, unavailable, renamed: "diamond")
+        case Diamond
+
+        @available(*, unavailable, renamed: "image")
+        case Image(UIImage)
+
+        /// Compare types by case (ignoring associated values for image).
+        public func isSameType(as other: ConfettiType) -> Bool {
+            switch (self, other) {
+            case (.confetti, .confetti), (.triangle, .triangle),
+                 (.star, .star), (.diamond, .diamond):
+                return true
+            case let (.text(a), .text(b)):
+                return a == b
+            case let (.sfSymbol(a), .sfSymbol(b)):
+                return a == b
+            case let (.image(a), .image(b)):
+                return a === b
+            default:
+                return false
+            }
+        }
+    }
+
+    /// Pre-configured confetti templates.
+    public enum Preset {
+        /// Showcase burst — intense top-edge explosion with depth, haptic & sound.
+        case perfect
+        /// 360° firework burst from screen center.
+        case firework
+        /// Gentle continuous rain from the top edge.
+        case rain
+    }
+
+    /// Apply a preset template. Call before `startConfetti()`.
+    /// You can override individual properties after applying.
+    public func applyPreset(_ preset: Preset) {
+        switch preset {
+        case .perfect:
+            type = .confetti
+            intensity = 0.82
+            emitterOrigin = CGPoint(x: bounds.midX, y: -20)
+            spread = .pi
+            burstCount = 500
+            hapticFeedback = true
+            density = 3.0
+            addDepth = true
+            fadeOut = false
+            playSound = true
+        case .firework:
+            type = .star
+            intensity = 0.8
+            emitterOrigin = CGPoint(x: bounds.midX, y: bounds.midY * 0.8)
+            spread = 2 * .pi
+            burstCount = 250
+            hapticFeedback = true
+            density = 2.0
+            addDepth = true
+            fadeOut = false
+        case .rain:
+            type = .confetti
+            intensity = 0.75
+            emitterOrigin = nil
+            spread = .pi
+            burstCount = nil
+            hapticFeedback = false
+            density = 1.5
+            addDepth = false
+            fadeOut = true
+        }
+    }
+
+    private var foregroundEmitter: CAEmitterLayer?
+    private var backgroundEmitter: CAEmitterLayer?
+    private var emitterGeneration: UInt64 = 0
+    private var pendingStart: Bool = false
+
+    public var colors: [UIColor] = [
+        UIColor(red: 0.95, green: 0.40, blue: 0.27, alpha: 1.0),
+        UIColor(red: 1.00, green: 0.78, blue: 0.36, alpha: 1.0),
+        UIColor(red: 0.48, green: 0.78, blue: 0.64, alpha: 1.0),
+        UIColor(red: 0.30, green: 0.76, blue: 0.85, alpha: 1.0),
+        UIColor(red: 0.58, green: 0.39, blue: 0.55, alpha: 1.0)
+    ]
+    public var intensity: Float = 0.5
+    /// 粒子缩放（0.5 = 一半大小）；项目内加的调节项
+    public var particleScale: Float = 1.0
+    public var type: ConfettiType = .confetti
+    public private(set) var isActive: Bool = false
+
+    /// Emission origin point. `nil` = top-edge line (default rain). Set a point for burst/firework.
+    public var emitterOrigin: CGPoint? = nil
+
+    /// Direction of emission in radians. `.pi` = downward (default). `3 * .pi / 2` = upward.
+    public var emissionAngle: CGFloat = .pi
+
+    /// Emission cone spread in radians. `.pi` = 180° (default). `2 * .pi` = 360° firework.
+    public var spread: CGFloat = .pi
+
+    /// Single burst particle count. `nil` = continuous (default). Set a value for one-shot burst.
+    public var burstCount: Int? = nil
+
+    /// Trigger haptic feedback on `startConfetti()`.
+    public var hapticFeedback: Bool = false
+
+    /// Particle density multiplier. 1.0 = default. Higher values = more particles on screen.
+    public var density: Float = 1.0
+
+    /// Called when confetti stops (useful for resetting SwiftUI bindings after burst).
+    public var onStop: (() -> Void)? = nil
+
+    /// Enable dual-layer depth effect. Background layer has smaller, slower, dimmer particles.
+    /// Inspired by ConfettiKit's parallax technique.
+    public var addDepth: Bool = false
+
+    /// Fade out particles when stopping instead of abrupt cut.
+    public var fadeOut: Bool = true
+
+    /// Play a celebratory sound on `startConfetti()`.
+    public var playSound: Bool = false {
+        didSet {
+            if playSound { preloadSound() }
+            else { audioPlayer = nil }
+        }
+    }
+
+    /// Custom sound URL. `nil` = built-in confetti sound.
+    public var customSoundURL: URL? = nil {
+        didSet {
+            audioPlayer = nil
+            if playSound { preloadSound() }
+        }
+    }
+
+    private var audioPlayer: AVAudioPlayer?
+
+    required public init?(coder aDecoder: NSCoder) {
+        super.init(coder: aDecoder)
+        isUserInteractionEnabled = false
+    }
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+    }
+
+    public override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            // View leaving screen — guarantee cleanup regardless of isActive state.
+            // Increment generation to invalidate any pending completion blocks.
+            pendingStart = false
+            emitterGeneration &+= 1
+            cleanupEmitters()
+            isActive = false
+        }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        updateEmitterGeometry(foregroundEmitter)
+        updateEmitterGeometry(backgroundEmitter)
+
+        // Deferred start: if startConfetti() was called before layout (zero bounds),
+        // actually start now that we have valid geometry.
+        if pendingStart && bounds.size.width > 0 && bounds.size.height > 0 {
+            pendingStart = false
+            startConfetti()
+        }
+    }
+
+    private func updateEmitterGeometry(_ emitterLayer: CAEmitterLayer?) {
+        guard let emitterLayer = emitterLayer else { return }
+        if emitterOrigin != nil { return }  // point emitter — position is user-defined
+        emitterLayer.emitterPosition = CGPoint(x: bounds.size.width / 2.0, y: 0)
+        emitterLayer.emitterSize = CGSize(width: bounds.size.width, height: 1)
+    }
+
+    public func startConfetti() {
+        // Defer start if bounds are zero (SwiftUI may call before layout)
+        if bounds.size.width <= 0 || bounds.size.height <= 0 {
+            pendingStart = true
+            return
+        }
+        pendingStart = false
+
+        // Safety: clean up any existing emitters
+        cleanupEmitters()
+        emitterGeneration &+= 1
+
+        if hapticFeedback {
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.impactOccurred()
+        }
+
+        if playSound {
+            playConfettiSound()
+        }
+
+        let now = CACurrentMediaTime()
+
+        // Background layer (depth effect) — smaller, slower, dimmer
+        if addDepth {
+            let bgLayer = createEmitterLayer(
+                scale: 0.6,
+                scaleRange: 0,
+                speed: 0.95,
+                birthRateMultiplier: 0.6
+            )
+            bgLayer.beginTime = now
+            bgLayer.opacity = 0.5
+            layer.addSublayer(bgLayer)
+            backgroundEmitter = bgLayer
+            applyAnimations(to: bgLayer)
+        }
+
+        // Foreground layer — main confetti
+        let fgLayer = createEmitterLayer(
+            scale: 0.8,
+            scaleRange: 0.1,
+            speed: 1.0,
+            birthRateMultiplier: 1.0
+        )
+        fgLayer.beginTime = now
+        layer.addSublayer(fgLayer)
+        foregroundEmitter = fgLayer
+        applyAnimations(to: fgLayer)
+
+        isActive = true
+    }
+
+    public func stopConfetti() {
+        pendingStart = false
+        guard isActive else { return }
+
+        if fadeOut {
+            fadeOutAndStop()
+        } else {
+            cleanupEmitters()
+            isActive = false
+            onStop?()
+        }
+    }
+
+    // MARK: - Emitter Layer Creation
+
+    private func createEmitterLayer(
+        scale: CGFloat,
+        scaleRange: CGFloat,
+        speed: Float,
+        birthRateMultiplier: Float
+    ) -> CAEmitterLayer {
+        let emitterLayer = CAEmitterLayer()
+
+        if let origin = emitterOrigin {
+            emitterLayer.emitterPosition = origin
+            emitterLayer.emitterShape = .point
+            emitterLayer.emitterSize = CGSize(width: 1, height: 1)
+        } else {
+            emitterLayer.emitterPosition = CGPoint(x: bounds.size.width / 2.0, y: 0)
+            emitterLayer.emitterShape = .line
+            emitterLayer.emitterSize = CGSize(width: bounds.size.width, height: 1)
+        }
+
+        emitterLayer.speed = speed
+
+        cellNameCounter = 0
+        var cells = [CAEmitterCell]()
+        for color in colors {
+            let cell = confettiWithColor(color: color)
+            cell.scale = scale * CGFloat(particleScale)
+            cell.scaleRange = scaleRange
+            cell.birthRate *= birthRateMultiplier * density
+            cells.append(cell)
+        }
+
+        emitterLayer.emitterCells = cells
+        return emitterLayer
+    }
+
+    private func applyAnimations(to emitterLayer: CAEmitterLayer) {
+        if let burst = burstCount, burst > 0 {
+            applyBurstAnimation(to: emitterLayer, burstCount: burst)
+        } else {
+            applyInitialBurstAnimation(to: emitterLayer)
+        }
+        applyGravityRamp(to: emitterLayer)
+    }
+
+    /// Reload emitter cells in-place without removing existing particles.
+    /// Old particles finish their life with old settings; new particles use current settings.
+    /// Use this for property changes (type, intensity, spread) instead of stop+start.
+    public func reloadCells() {
+        guard isActive else { return }
+        reloadCellsForLayer(foregroundEmitter, scale: 0.8, scaleRange: 0.1, birthRateMultiplier: 1.0)
+        if addDepth {
+            reloadCellsForLayer(backgroundEmitter, scale: 0.6, scaleRange: 0, birthRateMultiplier: 0.6)
+        }
+    }
+
+    private func reloadCellsForLayer(
+        _ emitterLayer: CAEmitterLayer?,
+        scale: CGFloat,
+        scaleRange: CGFloat,
+        birthRateMultiplier: Float
+    ) {
+        guard let emitterLayer = emitterLayer else { return }
+
+        // Remove old gravity animations (they reference old cell names)
+        if let oldCells = emitterLayer.emitterCells {
+            for cell in oldCells {
+                if let name = cell.name {
+                    emitterLayer.removeAnimation(forKey: "gravity_\(name)")
+                }
+            }
+        }
+
+        // Create new cells with current properties
+        cellNameCounter = 0
+        var cells = [CAEmitterCell]()
+        for color in colors {
+            let cell = confettiWithColor(color: color)
+            cell.scale = scale * CGFloat(particleScale)
+            cell.scaleRange = scaleRange
+            cell.birthRate *= birthRateMultiplier * density
+            cells.append(cell)
+        }
+        emitterLayer.emitterCells = cells
+
+        // Re-apply gravity ramp for new cells
+        applyGravityRamp(to: emitterLayer)
+    }
+
+    private func cleanupEmitters() {
+        foregroundEmitter?.removeAllAnimations()
+        foregroundEmitter?.removeFromSuperlayer()
+        foregroundEmitter = nil
+        backgroundEmitter?.removeAllAnimations()
+        backgroundEmitter?.removeFromSuperlayer()
+        backgroundEmitter = nil
+    }
+
+    // MARK: - Burst Animations
+
+    /// One-shot burst: high initial emission that tapers to zero.
+    private func applyBurstAnimation(to emitterLayer: CAEmitterLayer, burstCount: Int) {
+        let cellBirthRate = 10.0 * intensity * density
+        let totalBirthRate = cellBirthRate * Float(colors.count)
+        let duration = totalBirthRate > 0 ? max(Double(burstCount) / Double(totalBirthRate), 0.5) : 1.0
+
+        let anim = CAKeyframeAnimation(keyPath: #keyPath(CAEmitterLayer.birthRate))
+        anim.duration = duration
+        anim.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        anim.values = [3, 1, 0, 0]
+        anim.keyTimes = [0, 0.15, 0.5, 1]
+        anim.fillMode = .forwards
+        anim.isRemovedOnCompletion = false
+
+        // Only trigger stopConfetti from the foreground layer's completion
+        if emitterLayer === foregroundEmitter {
+            let capturedGeneration = emitterGeneration
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in
+                guard let self = self, self.emitterGeneration == capturedGeneration else { return }
+                self.foregroundEmitter?.birthRate = 0
+                self.backgroundEmitter?.birthRate = 0
+                self.isActive = false
+                self.onStop?()
+            }
+            emitterLayer.add(anim, forKey: "burstBirthRate")
+            CATransaction.commit()
+        } else {
+            emitterLayer.add(anim, forKey: "burstBirthRate")
+        }
+    }
+
+    /// Continuous mode: initial burst (3x birthRate) settling to steady rain (1x).
+    private func applyInitialBurstAnimation(to emitterLayer: CAEmitterLayer) {
+        let anim = CABasicAnimation(keyPath: #keyPath(CAEmitterLayer.birthRate))
+        anim.fromValue = 3.0
+        anim.toValue = 1.0
+        anim.duration = 0.5
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        emitterLayer.add(anim, forKey: "initialBurst")
+    }
+
+    /// Gravity ramp: particles float briefly then accelerate downward.
+    private func applyGravityRamp(to emitterLayer: CAEmitterLayer) {
+        guard let cells = emitterLayer.emitterCells else { return }
+        for cell in cells {
+            guard let name = cell.name else { continue }
+            let gravityAnim = CAKeyframeAnimation(keyPath: "emitterCells.\(name).yAcceleration")
+            gravityAnim.duration = 6.0
+            gravityAnim.keyTimes = [0, 0.05, 0.1, 0.5, 1]
+            gravityAnim.values = [0, 0, 100, 400, 600]
+            gravityAnim.fillMode = .forwards
+            gravityAnim.isRemovedOnCompletion = false
+            emitterLayer.add(gravityAnim, forKey: "gravity_\(name)")
+        }
+    }
+
+    // MARK: - Fade Out
+
+    private func fadeOutAndStop() {
+        let capturedGeneration = emitterGeneration
+        let fadeDuration = 1.0
+
+        // Mark inactive IMMEDIATELY so startConfetti() can be called again
+        // without waiting for the fade animation to complete.
+        foregroundEmitter?.birthRate = 0
+        backgroundEmitter?.birthRate = 0
+        isActive = false
+        onStop?()
+
+        let fadeAnim = CABasicAnimation(keyPath: #keyPath(CAEmitterLayer.opacity))
+        fadeAnim.fromValue = 1.0
+        fadeAnim.toValue = 0.0
+        fadeAnim.duration = fadeDuration
+        fadeAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        fadeAnim.fillMode = .forwards
+        fadeAnim.isRemovedOnCompletion = false
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self = self, self.emitterGeneration == capturedGeneration else { return }
+            self.cleanupEmitters()
+        }
+
+        foregroundEmitter?.add(fadeAnim, forKey: "fadeOut")
+        backgroundEmitter?.add(fadeAnim, forKey: "fadeOut")
+
+        CATransaction.commit()
+    }
+
+    // MARK: - Cell Configuration
+
+    private func imageForType(_ type: ConfettiType) -> UIImage? {
+        let fileName: String
+
+        switch type {
+        case .confetti:
+            fileName = "confetti"
+        case .triangle:
+            fileName = "triangle"
+        case .star:
+            fileName = "star"
+        case .diamond:
+            fileName = "diamond"
+        case let .image(customImage):
+            return customImage
+        case let .text(string):
+            return imageFromText(string)
+        case let .sfSymbol(name):
+            return imageFromSFSymbol(name)
+        }
+
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let podBundle = Bundle(for: V1ConfettiView.self)
+        let bundlePath = podBundle.path(forResource: "V1ConfettiView", ofType: "bundle")
+        let bundle = bundlePath.flatMap { Bundle(path: $0) } ?? podBundle
+        #endif
+
+        if let image = UIImage(named: fileName, in: bundle, compatibleWith: nil) {
+            return image
+        }
+
+        guard let path = bundle.path(forResource: fileName, ofType: "png"),
+              let image = UIImage(contentsOfFile: path) else {
+            return nil
+        }
+        return image
+    }
+
+    private var cellNameCounter = 0
+
+    private func confettiWithColor(color: UIColor) -> CAEmitterCell {
+        let confetti = CAEmitterCell()
+        confetti.name = "cell_\(cellNameCounter)"
+        cellNameCounter += 1
+
+        confetti.birthRate = 10.0 * intensity
+        confetti.lifetime = 14.0 * intensity
+        confetti.lifetimeRange = 0
+        confetti.velocity = CGFloat(350.0 * intensity)
+        confetti.velocityRange = CGFloat(100.0 * intensity)
+        confetti.emissionLongitude = emissionAngle
+        confetti.emissionRange = spread
+        confetti.spin = CGFloat(3.5 * intensity)
+        confetti.spinRange = CGFloat(4.0 * intensity)
+        confetti.scaleRange = CGFloat(intensity)
+        confetti.scaleSpeed = CGFloat(-0.1 * intensity)
+        confetti.alphaSpeed = (burstCount != nil) ? -0.03 : -0.1
+        confetti.yAcceleration = 0
+        confetti.contents = imageForType(type)?.cgImage
+
+        // Preserve natural colors for text/emoji; apply tint for other types
+        if case .text = type {
+            confetti.color = UIColor.white.cgColor
+        } else {
+            confetti.color = color.cgColor
+        }
+
+        return confetti
+    }
+
+    // MARK: - Image Generators
+
+    private func imageFromText(_ text: String) -> UIImage? {
+        let size = CGSize(width: 36, height: 36)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 28)
+            ]
+            let textSize = (text as NSString).size(withAttributes: attributes)
+            let origin = CGPoint(
+                x: (size.width - textSize.width) / 2,
+                y: (size.height - textSize.height) / 2
+            )
+            (text as NSString).draw(at: origin, withAttributes: attributes)
+        }
+    }
+
+    private func imageFromSFSymbol(_ name: String) -> UIImage? {
+        let config = UIImage.SymbolConfiguration(pointSize: 36)
+        guard let symbol = UIImage(systemName: name, withConfiguration: config)?
+            .withTintColor(.white, renderingMode: .alwaysOriginal) else {
+            return nil
+        }
+        let renderer = UIGraphicsImageRenderer(size: symbol.size)
+        return renderer.image { ctx in
+            symbol.draw(in: CGRect(origin: .zero, size: symbol.size))
+        }
+    }
+
+    // MARK: - Sound
+
+    private func soundURL() -> URL? {
+        if let custom = customSoundURL { return custom }
+        #if SWIFT_PACKAGE
+        return Bundle.module.url(forResource: "confetti", withExtension: "mp3")
+        #else
+        let podBundle = Bundle(for: V1ConfettiView.self)
+        if let bundlePath = podBundle.path(forResource: "V1ConfettiView", ofType: "bundle"),
+           let resBundle = Bundle(path: bundlePath) {
+            return resBundle.url(forResource: "confetti", withExtension: "mp3")
+        } else {
+            return podBundle.url(forResource: "confetti", withExtension: "mp3")
+        }
+        #endif
+    }
+
+    private func preloadSound() {
+        guard audioPlayer == nil, let url = soundURL() else { return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try AVAudioSession.sharedInstance().setActive(true)
+            audioPlayer = try AVAudioPlayer(contentsOf: url)
+            audioPlayer?.prepareToPlay()
+        } catch {
+            // Silently fail — sound is optional
+        }
+    }
+
+    private func playConfettiSound() {
+        if audioPlayer == nil { preloadSound() }
+        audioPlayer?.currentTime = 0
+        audioPlayer?.play()
+    }
+}
+
+
+/// 跨年烟花 / 彩带 overlay：用 SwiftConfettiView（MIT）的 firework / rain 预设
+final class V1ConfettiOverlayView: UIView {
+    private let confetti = V1ConfettiView()
+    private let kind: String
+    private var timer: Timer?
+    private let cols: [UIColor] = [
+        UIColor(red: 1.0, green: 0.84, blue: 0.40, alpha: 1),
+        UIColor(red: 1.0, green: 0.42, blue: 0.45, alpha: 1),
+        UIColor(red: 0.98, green: 0.98, blue: 1.0, alpha: 1),
+        UIColor(red: 0.55, green: 0.82, blue: 1.0, alpha: 1),
+        UIColor(red: 1.0, green: 0.65, blue: 0.25, alpha: 1),
+    ]
+    init(frame: CGRect, kind: String) {
+        self.kind = kind
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        confetti.frame = bounds
+        confetti.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        confetti.isUserInteractionEnabled = false
+        confetti.playSound = false
+        confetti.hapticFeedback = false
+        addSubview(confetti)
+        if kind == "confetti" {
+            confetti.applyPreset(.rain)
+            confetti.type = .text("🎊")
+            confetti.colors = cols
+            confetti.intensity = 0.45
+            confetti.density = 0.9
+            confetti.particleScale = 0.55
+            confetti.playSound = false
+            confetti.hapticFeedback = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.confetti.startConfetti() }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.fire() }
+            timer = Timer.scheduledTimer(withTimeInterval: 3.8, repeats: true) { [weak self] _ in self?.fire() }
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { timer?.invalidate() }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { timer?.invalidate(); timer = nil; confetti.stopConfetti() }
+    }
+    private func fire() {
+        let w = bounds.width, h = bounds.height
+        guard w > 0, h > 0 else { return }
+        confetti.applyPreset(.firework)
+        confetti.type = .text("✨")
+        confetti.colors = cols
+        confetti.particleScale = 0.5
+        confetti.intensity = 0.32
+        confetti.density = 0.55
+        confetti.burstCount = 90
+        confetti.spread = .pi * 1.5
+        confetti.playSound = false
+        confetti.hapticFeedback = false
+        // 只在上方 1/4 的小范围里放，避免盖住歌词/操作区
+        confetti.emitterOrigin = CGPoint(x: CGFloat.random(in: 0.28...0.72) * w,
+                                         y: CGFloat.random(in: 0.06...0.22) * h)
+        confetti.startConfetti()
+    }
+}
+
+
+// MARK: - 背景烟花（移植自 MIT 的 KoCMoHaBTa/Fireworks-Confetti，iMessage 风格 CAEmitter 烟花）
+// 来源：https://github.com/KoCMoHaBTa/Fireworks-Confetti （MIT，Copyright (c) 2021 Milen Halachev）
+// 原始注释：Based on https://github.com/bryce-co/RecreatingiMessageConfetti
+// 改动：去掉音效；spark.png 以 base64 内嵌；画在内容后面的背景层上。
+
+final class V1FireworkBackgroundView: UIView {
+    private var layers: [CAEmitterLayer] = []
+    private var timer: Timer?
+
+    private static let sparkImage: UIImage? = {
+        guard let data = Data(base64Encoded: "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") else { return nil }
+        return UIImage(data: data)
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        isOpaque = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.burst() }
+        timer = Timer.scheduledTimer(withTimeInterval: 3.6, repeats: true) { [weak self] _ in self?.burst() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { timer?.invalidate() }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { timer?.invalidate(); timer = nil }
     }
 
     private func makeCells() -> [CAEmitterCell] {
-        switch kind {
-        case "snow":
-            var cells: [CAEmitterCell] = []
-            // 主体：柔白小圆点（像真雪一样密一点、慢一点）
-            let dot = CAEmitterCell()
-            dot.contents = softDotImage().cgImage
-            dot.birthRate = 7
-            dot.lifetime = 18; dot.lifetimeRange = 6
-            dot.velocity = 42; dot.velocityRange = 22
-            dot.emissionRange = .pi / 8
-            dot.yAcceleration = 12
-            dot.xAcceleration = 5
-            dot.scale = 0.85; dot.scaleRange = 0.8
-            dot.alphaRange = 0.45
-            dot.alphaSpeed = -0.008
-            dot.spin = 0.2; dot.spinRange = 0.4
-            cells.append(dot)
-            // 点缀：少量雪花片
-            let fl = CAEmitterCell()
-            fl.contents = emojiImage("❄️", size: 26).cgImage
-            fl.birthRate = 0.7
-            fl.lifetime = 16; fl.lifetimeRange = 5
-            fl.velocity = 40; fl.velocityRange = 20
-            fl.emissionRange = .pi / 9
-            fl.yAcceleration = 10
-            fl.xAcceleration = 4
-            fl.spin = 0.4; fl.spinRange = 0.7
-            fl.scale = 0.5; fl.scaleRange = 0.3
-            fl.alphaRange = 0.4
-            cells.append(fl)
-            return cells
-        case "confetti":
-            let colors: [UIColor] = [.systemRed, .systemYellow, .systemGreen, .systemBlue, .systemPurple, .systemOrange]
-            return colors.map { col in
-                let c = CAEmitterCell()
-                c.contents = squareImage(col).cgImage
-                c.birthRate = 0.55
-                c.lifetime = 10; c.lifetimeRange = 4
-                c.velocity = 140; c.velocityRange = 80
-                c.emissionRange = .pi / 5
-                c.yAcceleration = 60
-                c.xAcceleration = 8
-                c.spin = 4.5; c.spinRange = 5
-                c.scale = 0.6; c.scaleRange = 0.4
-                return c
-            }
-        default: // lanterns
-            let c = CAEmitterCell()
-            c.contents = emojiImage("🏮", size: 34).cgImage
-            c.birthRate = 0.9
-            c.lifetime = 18; c.lifetimeRange = 4
-            c.velocity = 34; c.velocityRange = 18
-            c.emissionRange = .pi / 9
-            c.yAcceleration = 6
-            c.xAcceleration = 3
-            c.spin = 0.14; c.spinRange = 0.22
-            c.scale = 0.6; c.scaleRange = 0.3
-            c.alphaRange = 0.25
-            return [c]
+        (0..<5).map { index -> CAEmitterCell in
+            let birthRate: Float = (Float(index + 1) / 5.0) + 0.5
+            let lifetime: Float = .random(in: 0.75...1.25)
+            let locationCell = CAEmitterCell()
+            locationCell.scale = 0.0
+            locationCell.birthRate = birthRate
+            locationCell.lifetime = lifetime
+            locationCell.color = UIColor.white.cgColor
+            locationCell.redRange = 1
+            locationCell.greenRange = 1
+            locationCell.blueRange = 1
+            locationCell.velocity = 200
+            locationCell.velocityRange = 50
+            locationCell.emissionLongitude = CGFloat.random(in: -CGFloat.pi...CGFloat.pi)
+            locationCell.emissionRange = .pi
+            let fireworkCell = CAEmitterCell()
+            fireworkCell.contents = Self.sparkImage?.cgImage
+            fireworkCell.name = "Firework"
+            fireworkCell.birthRate = 40000.0
+            fireworkCell.lifetime = 2
+            fireworkCell.beginTime = CFTimeInterval(0.9 * lifetime)
+            fireworkCell.duration = CFTimeInterval(0.1 * lifetime)
+            fireworkCell.velocity = CGFloat.random(in: 50...160)
+            fireworkCell.emissionRange = 360.0 * (.pi / 180.0)
+            fireworkCell.spin = 114.6 * (.pi / 180.0)
+            fireworkCell.scale = 0.1
+            fireworkCell.scaleSpeed = 0.057
+            fireworkCell.alphaSpeed = -0.6
+            fireworkCell.color = UIColor.white.cgColor
+            locationCell.emitterCells = [fireworkCell]
+            return locationCell
         }
     }
+
+    private func burst() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        // 每轮新开一层（不打断上一轮还没落完的火花），8 秒后移除，保持连续但不突兀
+        let e = CAEmitterLayer()
+        e.frame = bounds
+        e.emitterPosition = CGPoint(x: bounds.midX, y: bounds.height * 0.46)
+        e.beginTime = CACurrentMediaTime()
+        e.emitterCells = makeCells()
+        layer.addSublayer(e)
+        layers.append(e)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self, weak e] in
+            e?.removeFromSuperlayer()
+            if let e { self?.layers.removeAll { $0 === e } }
+        }
+    }
+}
+
+
+// MARK: - 遥控页面（WKWebView 打开 Windows/安卓的 /remote 页面）
+
+final class V1RemoteControlWebController: UIViewController, WKNavigationDelegate {
+    private let url: URL
+    private let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+
+    init(url: URL, title: String) {
+        self.url = url
+        super.init(nibName: nil, bundle: nil)
+        self.title = title
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "关闭", style: .plain, target: self, action: #selector(close))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "刷新", style: .plain, target: self, action: #selector(reload))
+        web.translatesAutoresizingMaskIntoConstraints = false
+        web.navigationDelegate = self
+        view.addSubview(web)
+        NSLayoutConstraint.activate([
+            web.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            web.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            web.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        web.load(URLRequest(url: url))
+    }
+    @objc private func close() { dismiss(animated: true) }
+    @objc private func reload() { web.reload() }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        V1Toast.show("遥控页面加载失败：\(error.localizedDescription)")
+    }
+}
+
+
+// MARK: - iOS 手机遥控服务端（局域网被遥控：Windows / 安卓 / 浏览器打开 /remote）
+// API 与 Windows 版一致：/remote 页面 + /remote/api/{state,lib,cmd,ping}?code=xxxxxx
+
+final class V1RemoteServer {
+    static let shared = V1RemoteServer()
+    private let key = "v1.remote"
+    private let ud = UserDefaults.standard
+    private var conf: [String: Any] { ud.dictionary(forKey: key) ?? [:] }
+
+    var enabled: Bool { (conf["enabled"] as? Bool) ?? false }
+    var code: String {
+        if let c = conf["code"] as? String, c.count >= 4 { return c }
+        let c = String(format: "%06d", Int.random(in: 0...999_999))
+        var d = conf; d["code"] = c; ud.set(d, forKey: key); return c
+    }
+
+    func setEnabled(_ on: Bool) -> [String: Any] {
+        var d = conf; d["enabled"] = on
+        if (d["code"] as? String)?.isEmpty != false {
+            d["code"] = String(format: "%06d", Int.random(in: 0...999_999))
+        }
+        ud.set(d, forKey: key)
+        if on { startServerIfNeeded() }
+        return info()
+    }
+    func regenCode() -> [String: Any] {
+        var d = conf; d["code"] = String(format: "%06d", Int.random(in: 0...999_999)); ud.set(d, forKey: key)
+        return info()
+    }
+    func startIfNeeded() { if enabled { startServerIfNeeded() } }
+    private func startServerIfNeeded() {
+        if LocalServer.shared.port != 0 { return }
+        if let d = Bundle.main.url(forResource: "web", withExtension: nil) {
+            _ = try? LocalServer.shared.start(rootDir: d)
+        }
+    }
+    func info() -> [String: Any] {
+        startServerIfNeeded()
+        let p = Int(LocalServer.shared.port)
+        let urls = Self.lanAddresses().map { "http://\($0):\(p)/remote" }
+        return ["ok": true, "enabled": enabled, "code": code, "port": p,
+                "url": urls.first ?? "", "urls": urls]
+    }
+
+    static func lanAddresses() -> [String] {
+        var out: [String] = []
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return out }
+        defer { freeifaddrs(ifaddr) }
+        var ptr = first
+        while true {
+            let flags = Int32(ptr.pointee.ifa_flags)
+            if (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0,
+               let sa = ptr.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let r = getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host,
+                                    socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+                if r == 0 {
+                    let ip = String(cString: host)
+                    if ip.hasPrefix("10.") || ip.hasPrefix("192.168.") || ip.hasPrefix("172.") {
+                        if !ip.hasPrefix("169.254.") { out.append(ip) }
+                    }
+                }
+            }
+            guard let next = ptr.pointee.ifa_next else { break }
+            ptr = next
+        }
+        return out
+    }
+
+    func canHandle(_ path: String) -> Bool {
+        path == "/remote" || path.hasPrefix("/remote/") || path.hasPrefix("/remote?")
+    }
+
+    private func isLANClient(_ host: String) -> Bool {
+        var h = host.trimmingCharacters(in: .whitespaces)
+        if h.hasPrefix("["), let close = h.firstIndex(of: "]") {
+            h = String(h[h.index(after: h.startIndex)..<close])
+        }
+        if h.contains(":"), let r = h.range(of: "ffff:", options: .caseInsensitive) {
+            h = String(h[r.upperBound...])
+        }
+        if h == "localhost" || h == "::1" || h.hasPrefix("127.") { return true }
+        if h.hasPrefix("10.") || h.hasPrefix("192.168.") || h.hasPrefix("169.254.") { return true }
+        if h.hasPrefix("172.") {
+            let parts = h.split(separator: ".")
+            if parts.count > 1, let b = Int(parts[1]), (16...31).contains(b) { return true }
+        }
+        return false
+    }
+    private func isLANHost(_ host: String) -> Bool { isLANClient(host) }
+
+    func handle(method: String, path: String, query: [String: String],
+                clientHost: String, conn: NWConnection) {
+        guard isLANClient(clientHost) else {
+            LocalServer.shared.sendHTTP(status: 403, contentType: "text/plain; charset=utf-8",
+                                        body: Data("仅限局域网访问".utf8), on: conn)
+            return
+        }
+        let route = path.split(separator: "?").first.map(String.init) ?? path
+        if route == "/remote" || route == "/remote/" || route == "/remote/index.html" {
+            LocalServer.shared.sendHTTP(status: 200, contentType: "text/html; charset=utf-8",
+                                        body: Data(Self.pageHTML.utf8), on: conn)
+            return
+        }
+        guard route.hasPrefix("/remote/api/") else {
+            LocalServer.shared.respondJSON(["ok": false, "reason": "Not Found"], on: conn)
+            return
+        }
+        let api = String(route.dropFirst("/remote/api/".count))
+        guard enabled else {
+            LocalServer.shared.respondJSON(["ok": false, "reason": "手机遥控未开启（请在 iOS 设置 → 关于 → 手机遥控 打开）"], on: conn)
+            return
+        }
+        guard let c = query["code"], c == code else {
+            LocalServer.shared.respondJSON(["ok": false, "needPair": true, "reason": "配对码不对"], on: conn)
+            return
+        }
+        switch api {
+        case "state":
+            let st = MainActor.assumeIsolated { self.stateDict() }
+            LocalServer.shared.respondJSON(["ok": true, "state": st], on: conn)
+        case "lib":
+            var rows = self.libraryRows()
+            let q = (query["q"] ?? "").lowercased()
+            if !q.isEmpty {
+                rows = rows.filter {
+                    let t = (($0["t"] as? String) ?? "").lowercased()
+                    let a = (($0["ar"] as? String) ?? "").lowercased()
+                    let al = (($0["al"] as? String) ?? "").lowercased()
+                    return t.contains(q) || a.contains(q) || al.contains(q)
+                }
+            }
+            let off = max(0, Int(query["offset"] ?? "") ?? 0)
+            let limit = min(300, max(1, Int(query["limit"] ?? "") ?? 100))
+            LocalServer.shared.respondJSON(["ok": true, "total": rows.count,
+                                            "items": Array(rows.dropFirst(off).prefix(limit))], on: conn)
+        case "cmd":
+            let cmd = query["cmd"] ?? ""
+            let value = query["value"] ?? ""
+            Task { @MainActor in
+                let r = await self.command(cmd, value: value)
+                LocalServer.shared.respondJSON(r, on: conn)
+            }
+        case "ping":
+            LocalServer.shared.respondJSON(["ok": true, "enabled": enabled, "port": Int(LocalServer.shared.port)], on: conn)
+        default:
+            LocalServer.shared.respondJSON(["ok": false, "reason": "未知接口：\(api)"], on: conn)
+        }
+    }
+
+    @MainActor
+    private func command(_ cmd: String, value: String) async -> [String: Any] {
+        let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }.first(where: { $0.isKeyWindow })?.rootViewController as? V1RootController
+        switch cmd {
+        case "playpause":
+            root?.remotePlayPause(); return ["ok": true]
+        case "next":
+            root?.remoteNextTrack(); return ["ok": true]
+        case "prev":
+            root?.remotePrevTrack(); return ["ok": true]
+        case "seek":
+            if let v = Double(value) { _ = await AudioEngine.shared.handle(args: ["seek", ["seconds": v]]); return ["ok": true] }
+            return ["ok": false, "reason": "seek 参数不对"]
+        case "volume":
+            if let v = Double(value) { _ = await AudioEngine.shared.handle(args: ["volume.set", ["gain": v]]); return ["ok": true] }
+            return ["ok": false, "reason": "volume 参数不对"]
+        case "mode":
+            return ["ok": true]
+        case "playpath":
+            guard !value.isEmpty else { return ["ok": false, "reason": "没有 path"] }
+            root?.remotePlayPath(value); return ["ok": true]
+        default:
+            return ["ok": false, "reason": "未知指令：\(cmd)"]
+        }
+    }
+
+    private func libraryRows() -> [[String: Any]] {
+        let tracks = (LibraryStore.shared.librarySnapshot()["tracks"] as? [[String: Any]]) ?? []
+        return tracks.compactMap { t in
+            guard let p = t["path"] as? String, !p.isEmpty else { return nil }
+            if (t["missing"] as? Bool) == true { return nil }
+            var title = (t["title"] as? String) ?? ""
+            if title.isEmpty { title = ((p as NSString).lastPathComponent as NSString).deletingPathExtension }
+            return ["p": p, "t": title,
+                    "ar": (t["artist"] as? String) ?? "",
+                    "al": (t["album"] as? String) ?? ""]
+        }
+    }
+
+    @MainActor
+    private func stateDict() -> [String: Any] {
+        let np = V1NowPlaying.shared
+        let e = AudioEngine.shared
+        let song = np.song
+        var out: [String: Any] = [
+            "playing": e.isPlaying,
+            "title": np.title,
+            "artist": np.artist,
+            "album": (song["album"] as? String) ?? (song["albumName"] as? String) ?? "",
+            "position": e.currentTime,
+            "duration": e.duration,
+            "mode": ["label": "顺序"],
+            "lyric": ["lines": [[String: Any]](), "cur": -1],
+        ]
+        // 封面：优先用缓存缩略图 dataURL；否则用封面 URL（页面 <img> 可加载）
+        if let img = np.cover, let data = img.jpegData(compressionQuality: 0.6), data.count < 300_000 {
+            out["cover"] = "data:image/jpeg;base64," + data.base64EncodedString()
+        } else {
+            out["cover"] = (song["cover"] as? String) ?? (song["img"] as? String) ?? ""
+        }
+        return out
+    }
+
+    static let pageHTML = #"""
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d0f16">
+<title>安妮播放器 · 手机遥控</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:#0d0f16;color:#e8eaf2;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+body{padding:14px 14px calc(96px + env(safe-area-inset-bottom));max-width:560px;margin:0 auto}
+h1{font-size:15px;font-weight:600;margin:0 0 10px;color:#9aa1b5;display:flex;align-items:center;gap:8px}
+.dot{width:8px;height:8px;border-radius:50%;background:#fa2d55;display:inline-block}
+.dot.on{background:#3ddc84}
+.card{background:#171a24;border-radius:18px;padding:14px;margin-bottom:12px}
+.now{display:flex;gap:14px;align-items:center}
+.cover{width:96px;height:96px;border-radius:12px;background:#232838;object-fit:cover;flex:none}
+.meta{min-width:0;flex:1}
+.tt{font-size:17px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ar{font-size:13px;color:#9aa1b5;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al{font-size:12px;color:#6c7488;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+input[type=range]{width:100%;accent-color:#fac900;height:26px;margin:0}
+.time{display:flex;justify-content:space-between;font-size:11px;color:#7d8496;font-variant-numeric:tabular-nums}
+.ctrl{display:flex;justify-content:center;align-items:center;gap:26px;margin-top:8px}
+.ctrl button{background:#232838;border:none;color:#e8eaf2;width:54px;height:54px;border-radius:50%;font-size:22px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.ctrl button.main{background:#fac900;color:#171a24;width:66px;height:66px;font-size:26px}
+.ctrl button:active{transform:scale(.94)}
+.row{display:flex;align-items:center;gap:10px;margin-top:6px}
+.row span{font-size:12px;color:#7d8496;flex:none}
+.ly{border-top:1px solid #232838;margin-top:14px;padding-top:10px}
+.ly-cur{font-size:17px;font-weight:600;color:#fac900;min-height:24px;text-align:center;line-height:1.5}
+.ly-near{font-size:12px;color:#7d8496;text-align:center;margin-top:4px;line-height:1.6;white-space:pre-line}
+.search{display:flex;gap:8px;margin-bottom:8px}
+.search input{flex:1;background:#232838;border:none;color:#e8eaf2;border-radius:10px;padding:10px 12px;font-size:14px;outline:none}
+.search button{background:#232838;border:none;color:#e8eaf2;border-radius:10px;padding:0 14px;font-size:14px}
+.list{max-height:44vh;overflow:auto;margin:0 -14px;padding:0 14px}
+.item{display:flex;gap:10px;padding:9px 4px;border-bottom:1px solid #1e2230;cursor:pointer}
+.item:active{background:#1e2230}
+.item .idx{color:#5b6275;font-size:12px;width:22px;flex:none;text-align:right}
+.item .txt{min-width:0}
+.item .nm{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .sub{font-size:11px;color:#7d8496;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.empty{color:#7d8496;font-size:13px;padding:10px 0;text-align:center}
+#ov{position:fixed;inset:0;background:#0d0f16f2;display:none;align-items:center;justify-content:center;padding:24px;z-index:9}
+#ov.show{display:flex}
+.pair{background:#171a24;border-radius:18px;padding:22px;width:100%;max-width:360px;text-align:center}
+.pair h2{font-size:16px;margin:0 0 8px}
+.pair p{font-size:13px;color:#9aa1b5;margin:0 0 14px;line-height:1.6}
+.pair input{width:100%;background:#232838;border:1px solid #2e3446;color:#e8eaf2;border-radius:12px;padding:12px;font-size:22px;letter-spacing:8px;text-align:center;outline:none}
+.pair button{width:100%;margin-top:12px;background:#fac900;color:#171a24;border:none;border-radius:12px;padding:13px;font-size:15px;font-weight:600}
+.err{color:#fa2d55;font-size:12px;min-height:16px;margin-top:8px}
+</style>
+</head>
+<body>
+<h1><span class="dot" id="dot"></span>安妮播放器 · 手机遥控 <span id="hint" style="margin-left:auto;font-size:11px;color:#5b6275"></span></h1>
+
+<div class="card">
+  <div class="now">
+    <img class="cover" id="cover" alt="" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E">
+    <div class="meta">
+      <div class="tt" id="tt">—</div>
+      <div class="ar" id="ar"></div>
+      <div class="al" id="al"></div>
+    </div>
+  </div>
+  <div style="margin-top:12px">
+    <input type="range" id="pos" min="0" max="1" step="0.1" value="0">
+    <div class="time"><span id="pt">0:00</span><span id="dt">0:00</span></div>
+  </div>
+  <div class="ctrl">
+    <button id="prev" title="上一首">⏮</button>
+    <button class="main" id="pp" title="播放/暂停">⏸</button>
+    <button id="next" title="下一首">⏭</button>
+  </div>
+  <div class="row">
+    <span>♫</span><input type="range" id="vol" min="0" max="1" step="0.01" value="1">
+    <button id="mode" style="background:#232838;border:none;color:#e8eaf2;border-radius:10px;padding:6px 10px;font-size:12px">顺序</button>
+  </div>
+  <div class="ly">
+    <div class="ly-cur" id="lyCur"></div>
+    <div class="ly-near" id="lyNear"></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="search">
+    <input id="q" placeholder="搜索曲库（歌名 / 歌手 / 专辑）">
+    <button id="go">搜</button>
+  </div>
+  <div class="list" id="list"><div class="empty">正在加载曲库…</div></div>
+</div>
+
+<div id="ov">
+  <div class="pair">
+    <h2>连接电脑端</h2>
+    <p>在电脑上打开「设置 → 手机遥控」，把显示的 6 位配对码填到下面。</p>
+    <input id="code" inputmode="numeric" maxlength="6" placeholder="000000">
+    <button id="pairBtn">连接</button>
+    <div class="err" id="pairErr"></div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var code=''; try{code=localStorage.getItem('annie.remote.code')||'';}catch(e){}
+  var uq=new URLSearchParams(location.search); if(uq.get('code')){code=uq.get('code'); try{localStorage.setItem('annie.remote.code',code);}catch(e){}}
+  var $=function(id){return document.getElementById(id);};
+  var st={},dragging=false,libOffset=0,libQuery='',libLoading=false,libDone=false;
+  function fmt(s){s=Math.max(0,Math.round(s||0));var m=Math.floor(s/60),x=s%60;return m+':'+(x<10?'0':'')+x;}
+  function api(path,extra){
+    var u='/remote/api/'+path+'?code='+encodeURIComponent(code)+(extra?('&'+extra):'');
+    return fetch(u,{cache:'no-store'}).then(function(r){return r.json();});
+  }
+  function pairShow(msg){$('ov').classList.add('show'); if(msg) $('pairErr').textContent=msg;}
+  $('pairBtn').onclick=function(){
+    var c=($('code').value||'').trim();
+    if(!/^\d{4,8}$/.test(c)){$('pairErr').textContent='请输入 6 位配对码';return;}
+    code=c; localStorage.setItem('annie.remote.code',code); $('pairErr').textContent='';
+    api('ping').then(function(r){
+      if(r&&r.ok){$('ov').classList.remove('show');poll();}
+      else {$('pairErr').textContent=(r&&r.reason)||'连接失败';}
+    }).catch(function(){$('pairErr').textContent='连不上电脑，检查是否在同一 Wi-Fi';});
+  };
+  if(!code) pairShow('');
+
+  function paint(){
+    var playing=!!st.playing;
+    $('pp').textContent=playing?'⏸':'▶';
+    $('dot').className='dot on';
+    $('tt').textContent=st.title||'未在播放';
+    $('ar').textContent=st.artist||'';
+    $('al').textContent=st.album||'';
+    if(st.cover){$('cover').src=st.cover;}
+    var d=+st.duration||0, p=+st.position||0;
+    $('dt').textContent=fmt(d); $('pt').textContent=fmt(p);
+    if(!dragging){$('pos').max=d>0?d:1; $('pos').value=Math.min(p,d||1);}
+    if(typeof st.volume==='number' && !draggingVol){$('vol').value=Math.max(0,Math.min(1,st.volume));}
+    if(st.mode&&st.mode.label){$('mode').textContent=st.mode.label;}
+    var L=st.lyric||{}, lines=L.lines||[], cur=+L.cur;
+    var txt=''; if(cur>=0&&lines[cur]) txt=lines[cur].txt||'';
+    else {for(var i=0;i<lines.length;i++){if(+lines[i].t<=p) txt=lines[i].txt||txt; else break;}}
+    $('lyCur').textContent=txt||'';
+    var near=[];
+    if(lines.length){
+      var idx=cur>=0?cur:0;
+      for(var k=Math.max(0,idx-1);k<=Math.min(lines.length-1,idx+2);k++){if(k!==idx&&lines[k].txt)near.push(lines[k].txt);}
+    }
+    $('lyNear').textContent=near.join('\n');
+    $('hint').textContent=playing?'正在播放':'已暂停';
+  }
+  var draggingVol=false;
+  function poll(){
+    api('state').then(function(r){
+      if(!r||!r.ok){ if(r&&r.needPair)pairShow(r.reason||''); $('hint').textContent=(r&&r.reason)||'未连接'; $('dot').className='dot'; return; }
+      st=r.state||{}; paint();
+    }).catch(function(){ $('hint').textContent='连接中断'; $('dot').className='dot'; });
+  }
+  function cmd(c,v){
+    var q='cmd='+encodeURIComponent(c);
+    if(v!==undefined&&v!==null) q+='&value='+encodeURIComponent(v);
+    return api('cmd',q).then(function(r){
+      if(!r||!r.ok){ toast((r&&r.reason)||'操作失败'); }
+      return r;
+    }).catch(function(){toast('网络错误');});
+  }
+  var toastT=0;
+  function toast(msg){
+    clearTimeout(toastT); $('hint').textContent=msg;
+    toastT=setTimeout(function(){$('hint').textContent='';},4000);
+  }
+  $('pp').onclick=function(){cmd('playpause').then(poll);};
+  $('prev').onclick=function(){cmd('prev');};
+  $('next').onclick=function(){cmd('next');};
+  $('mode').onclick=function(){cmd('mode');};
+  $('pos').oninput=function(){dragging=true;};
+  $('pos').onchange=function(){dragging=false;cmd('seek',$('pos').value);};
+  $('vol').oninput=function(){draggingVol=true;};
+  $('vol').onchange=function(){draggingVol=false;cmd('volume',$('vol').value);};
+  $('go').onclick=function(){libQuery=$('q').value.trim();libOffset=0;libDone=false;$('list').innerHTML='';loadLib();};
+  $('q').onkeydown=function(e){if(e.key==='Enter')$('go').click();};
+  function renderLib(r){
+    var box=$('list'); if(!r||!r.ok){box.innerHTML='<div class="empty">'+(r&&r.reason||'曲库加载失败')+'</div>';return;}
+    var items=r.items||[];
+    if(!items.length&&libOffset===0){box.innerHTML='<div class="empty">曲库里没有匹配的歌</div>';return;}
+    var frag=document.createDocumentFragment();
+    items.forEach(function(it,ix){
+      var d=document.createElement('div');d.className='item';
+      var idx=document.createElement('div');idx.className='idx';idx.textContent=String(libOffset+ix+1);
+      var tx=document.createElement('div');tx.className='txt';
+      var nm=document.createElement('div');nm.className='nm';nm.textContent=it.t||'';
+      var sub=document.createElement('div');sub.className='sub';sub.textContent=(it.ar||'')+((it.al)?(' · '+it.al):'');
+      tx.appendChild(nm);tx.appendChild(sub);d.appendChild(idx);d.appendChild(tx);
+      d.onclick=function(){cmd('playpath',it.p).then(function(){toast('已点播：'+(it.t||''));setTimeout(poll,600);});};
+      frag.appendChild(d);
+    });
+    box.appendChild(frag);
+    libOffset+=items.length;
+    libDone=items.length<100;
+  }
+  function loadLib(){
+    if(libLoading||libDone)return; libLoading=true;
+    api('lib','q='+encodeURIComponent(libQuery)+'&offset='+libOffset+'&limit=100').then(function(r){
+      renderLib(r);
+    }).catch(function(){var b=$('list');b.innerHTML='<div class="empty">曲库加载失败</div>';})
+      .then(function(){libLoading=false;});
+  }
+  $('list').onscroll=function(){
+    var b=$('list'); if(b.scrollTop+b.clientHeight>b.scrollHeight-120) loadLib();
+  };
+  paint(); loadLib(); poll(); setInterval(poll,900);
+})();
+</script>
+</body>
+</html>
+"""#
 }
