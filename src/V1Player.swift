@@ -6046,7 +6046,7 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
         case 1: return 9
         case 2: return 3
         case 3: return 6
-        case 4: return 3                              // 版本 / 开源许可 / 更新日志
+        case 4: return 4                              // 版本 / 开源许可 / 更新日志 / 设备标识
         case 5: return 2 + sourceItems.count          // 导入本地 / 在线导入 / 已导入音源
         case 6: return platformAccounts.count         // 网易云 / QQ / 酷我 / 酷狗 账号
         default: return 2
@@ -6183,11 +6183,15 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
                 cell.detailTextLabel?.text = "\(v) (\(b))"
             } else if indexPath.row == 1 {
                 cell.textLabel?.text = "开源许可"
-            } else {
+            } else if indexPath.row == 2 {
                 cell.textLabel?.text = "更新日志"
                 cell.accessoryType = .disclosureIndicator
                 let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
                 cell.detailTextLabel?.text = "v\(v)"
+            } else {
+                cell.textLabel?.text = "设备标识"
+                let id = V1iOSUpdater.deviceID
+                cell.detailTextLabel?.text = String(id.prefix(8)) + "…"
             }
         }
         return cell
@@ -6531,6 +6535,9 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
             }
         } else if indexPath.section == 4, indexPath.row == 0 {
             checkiOSUpdate()
+        } else if indexPath.section == 4, indexPath.row == 3 {
+            UIPasteboard.general.string = V1iOSUpdater.deviceID
+            V1Toast.show("设备标识已复制：\(V1iOSUpdater.deviceID)")
         } else if indexPath.section == 4, indexPath.row == 2 {
             let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
             let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"
@@ -6552,55 +6559,9 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
         }
     }
 
-    /// 检查更新：GitHub 新 iOS 仓库（还没有 Release 时提示并给仓库链接；有则比较版本弹窗 + 跳转 GitHub）
+    /// 检查更新（设置→关于→版本）：新版本弹窗，用户自选更新方式
     private func checkiOSUpdate() {
-        let repo = "Zhou1019-1/AnniePlayer-LXversion-IOS"
-        let repoURL = URL(string: "https://github.com/\(repo)")!
-        let cur = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
-        Task { @MainActor in
-            var req = URLRequest(url: URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!)
-            req.timeoutInterval = 15
-            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            req.setValue("AnniePlayer-iOS/\(cur)", forHTTPHeaderField: "User-Agent")
-            do {
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                if code == 404 {
-                    let a = UIAlertController(title: "还没有正式版本",
-                                              message: "仓库已建好，但还没发布任何版本。\n当前版本 \(cur)。",
-                                              preferredStyle: .alert)
-                    a.addAction(UIAlertAction(title: "前往 GitHub 仓库", style: .default) { _ in
-                        UIApplication.shared.open(repoURL)
-                    })
-                    a.addAction(UIAlertAction(title: "好", style: .cancel))
-                    self.present(a, animated: true)
-                    return
-                }
-                guard code == 200,
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let tag = obj["tag_name"] as? String else {
-                    V1Toast.show("检查更新失败：GitHub 返回 \(code)")
-                    return
-                }
-                let latest = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-                let html = (obj["html_url"] as? String) ?? repoURL.absoluteString
-                if UpdateChecker.isNewer(latest, than: cur) {
-                    let notes = (obj["body"] as? String) ?? ""
-                    let a = UIAlertController(title: "发现新版本 \(latest)",
-                                              message: notes.isEmpty ? "当前版本 \(cur)" : String(notes.prefix(1500)),
-                                              preferredStyle: .alert)
-                    a.addAction(UIAlertAction(title: "前往 GitHub", style: .default) { _ in
-                        if let u = URL(string: html) { UIApplication.shared.open(u) }
-                    })
-                    a.addAction(UIAlertAction(title: "以后再说", style: .cancel))
-                    self.present(a, animated: true)
-                } else {
-                    V1Toast.show("已是最新版本（\(cur)）")
-                }
-            } catch {
-                V1Toast.show("检查更新失败：连不上 GitHub")
-            }
-        }
+        V1iOSUpdater.shared.check(from: self, silent: false)
     }
 
     private func presentSheet(_ a: UIAlertController, from table: UITableView, at ip: IndexPath) {
@@ -18671,5 +18632,167 @@ final class V1RemoteConfig {
     }
     func activeTheme(now: Date = Date()) -> [String: Any]? {
         ((cached["themes"] as? [[String: Any]]) ?? []).first { inRange($0, now: now) }
+    }
+
+    /// 定向更新：remote-config.json 的 "update" 块；devices 填 identifierForVendor 就只推给这些手机（空 = 不限）
+    func targetedUpdate(for deviceID: String, now: Date = Date()) -> [String: Any]? {
+        guard let u = cached["update"] as? [String: Any], inRange(u, now: now) else { return nil }
+        let devices = (u["devices"] as? [String]) ?? []
+        if !devices.isEmpty, !devices.contains(where: { $0.caseInsensitiveCompare(deviceID) == .orderedSame }) {
+            return nil
+        }
+        return u
+    }
+}
+
+
+// MARK: - iOS 更新检查 + 更新方式弹窗（GitHub Release；LCSign / 轻松签 / 全能签 / Feather / AltStore / SideStore / 浏览器）
+
+final class V1iOSUpdater {
+    static let shared = V1iOSUpdater()
+    private let repo = "Zhou1019-1/AnniePlayer-LXversion-IOS"
+    private var sourceJSON: String { "https://raw.githubusercontent.com/\(repo)/main/apps.json" }
+    private var skippedVersion: String {
+        get { UserDefaults.standard.string(forKey: "v1.update.skipped") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "v1.update.skipped") }
+    }
+
+    struct Release {
+        var version: String
+        var ipaURL: String
+        var sha256: String
+        var notes: String
+        var htmlURL: String
+    }
+
+    func fetchLatest() async -> Release? {
+        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let cur = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+        req.setValue("AnniePlayer-iOS/\(cur)", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tag = obj["tag_name"] as? String else { return nil }
+        let assets = (obj["assets"] as? [[String: Any]]) ?? []
+        let ipa = assets.first { (($0["name"] as? String) ?? "").hasSuffix(".ipa") }
+        let urlStr = (ipa?["browser_download_url"] as? String) ?? ""
+        var sha = ""
+        if let d = ipa?["digest"] as? String, let r = d.range(of: "sha256:") { sha = String(d[r.upperBound...]) }
+        return Release(version: tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV")),
+                       ipaURL: urlStr, sha256: sha,
+                       notes: (obj["body"] as? String) ?? "",
+                       htmlURL: (obj["html_url"] as? String) ?? "https://github.com/\(repo)/releases")
+    }
+
+    /// 手动检查（设置→关于→版本）；silent=true 用于启动自动检查（已最新时不提示）
+    static var deviceID: String { UIDevice.current.identifierForVendor?.uuidString ?? "unknown" }
+
+    /// 定向更新（remote-config.json 的 update 块，按设备白名单）
+    private func targetedRelease() -> Release? {
+        guard let u = V1RemoteConfig.shared.targetedUpdate(for: Self.deviceID),
+              let v = u["version"] as? String, !v.isEmpty,
+              let ipa = (u["ipa"] as? String) ?? (u["downloadURL"] as? String), !ipa.isEmpty else { return nil }
+        return Release(version: v.trimmingCharacters(in: CharacterSet(charactersIn: "vV")),
+                       ipaURL: ipa, sha256: (u["sha256"] as? String) ?? "",
+                       notes: (u["notes"] as? String) ?? (u["description"] as? String) ?? "",
+                       htmlURL: (u["htmlURL"] as? String) ?? (u["page"] as? String) ?? ipa)
+    }
+
+    func check(from host: UIViewController, silent: Bool) {
+        let cur = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        // 先看定向更新（只推给白名单设备）；命中且比当前新就直接弹
+        if let rel = targetedRelease(), isNewer(rel.version, than: cur) {
+            if !(silent && rel.version == skippedVersion) {
+                Task { @MainActor in self.present(rel, cur: cur, from: host) }
+            }
+            return
+        }
+        Task { @MainActor in
+            guard let rel = await self.fetchLatest() else {
+                if !silent { V1Toast.show("检查更新失败：连不上 GitHub") }
+                return
+            }
+            guard self.isNewer(rel.version, than: cur) else {
+                if !silent { V1Toast.show("已是最新版本（\(cur)）") }
+                return
+            }
+            if silent && rel.version == self.skippedVersion { return }
+            self.present(rel, cur: cur, from: host)
+        }
+    }
+
+    /// 启动后自动检查：最多每 12 小时一次
+    func autoCheck(from host: UIViewController) {
+        let key = "v1.update.lastAuto"
+        let now = Date().timeIntervalSince1970
+        if now - UserDefaults.standard.double(forKey: key) < 12 * 3600 { return }
+        UserDefaults.standard.set(now, forKey: key)
+        check(from: host, silent: true)
+    }
+
+    private func isNewer(_ a: String, than b: String) -> Bool {
+        func split(_ v: String) -> (String, Int) {
+            let s = v.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            if let r = s.range(of: "beta", options: .caseInsensitive) {
+                return (String(s[..<r.lowerBound]), Int(s[r.upperBound...]) ?? 0)
+            }
+            return (s, 999999)   // 正式版高于同号的 beta
+        }
+        let (ab, an) = split(a), (bb, bn) = split(b)
+        let c = ab.compare(bb, options: .numeric)
+        if c != .orderedSame { return c == .orderedDescending }
+        return an > bn
+    }
+
+    private func q(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+    }
+
+    private func present(_ rel: Release, cur: String, from host: UIViewController) {
+        let notes = rel.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        let msg = "当前 \(cur) → 新版 \(rel.version)\n\n" + String(notes.prefix(800))
+        let a = UIAlertController(title: "发现新版本 \(rel.version)", message: msg, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "选择更新方式", style: .default) { [weak host] _ in
+            guard let host else { return }
+            self.presentMethods(rel, from: host)
+        })
+        a.addAction(UIAlertAction(title: "稍后", style: .cancel) { _ in self.skippedVersion = rel.version })
+        host.present(a, animated: true)
+    }
+
+    private func presentMethods(_ rel: Release, from host: UIViewController) {
+        let sheet = UIAlertController(title: "选择更新方式",
+                                      message: "IPA 未签名，需要你的自签工具签名安装；已装的自签工具会直接出现在下面。",
+                                      preferredStyle: .actionSheet)
+        func add(_ title: String, _ url: URL) {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { _ in UIApplication.shared.open(url) })
+        }
+        let ipaQ = q(rel.ipaURL), srcQ = q(sourceJSON)
+        let name = q("annie-player-ios-arm64-\(rel.version).ipa")
+        if let u = URL(string: "loadcontroller://import?url=\(ipaQ)&name=\(name)&sha256=\(rel.sha256)"),
+           UIApplication.shared.canOpenURL(u) { add("LCSign（一键转入）", u) }
+        if let u = URL(string: "esign://addsource?url=\(srcQ)"), UIApplication.shared.canOpenURL(u) { add("轻松签（添加软件源）", u) }
+        if let u = URL(string: "esignreborn://install?url=\(ipaQ)"), UIApplication.shared.canOpenURL(u) { add("ESign Reborn（安装）", u) }
+        if let u = URL(string: "nsk-sign://addsource?url=\(srcQ)"), UIApplication.shared.canOpenURL(u) { add("全能签（添加软件源）", u) }
+        if let u = URL(string: "feather://source/\(srcQ)"), UIApplication.shared.canOpenURL(u) { add("Feather（添加软件源）", u) }
+        if let u = URL(string: "altstore-classic://source?url=\(srcQ)"), UIApplication.shared.canOpenURL(u) { add("AltStore（添加软件源）", u) }
+        if let u = URL(string: "sidestore://source?url=\(srcQ)"), UIApplication.shared.canOpenURL(u) { add("SideStore（添加软件源）", u) }
+        if let u = URL(string: "livecontainer://source?url=\(srcQ)"), UIApplication.shared.canOpenURL(u) { add("LiveContainer（添加软件源）", u) }
+        if let u = URL(string: rel.ipaURL) {
+            sheet.addAction(UIAlertAction(title: "浏览器下载 IPA", style: .default) { _ in UIApplication.shared.open(u) })
+        }
+        if let u = URL(string: rel.htmlURL) {
+            sheet.addAction(UIAlertAction(title: "打开发布页", style: .default) { _ in UIApplication.shared.open(u) })
+        }
+        sheet.addAction(UIAlertAction(title: "稍后", style: .cancel) { _ in self.skippedVersion = rel.version })
+        if let p = sheet.popoverPresentationController {
+            p.sourceView = host.view
+            p.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
+            p.permittedArrowDirections = []
+        }
+        host.present(sheet, animated: true)
     }
 }

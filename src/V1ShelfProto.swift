@@ -504,6 +504,11 @@ final class V1ShelfProtoController: UIViewController {
         else if let y = V1HomeScrollMemory.restore(), y > 0 {
             scroll.setContentOffset(CGPoint(x: 0, y: y - topInsetForContent), animated: false)   // 返回保留滚动位置
         }
+        // 启动自动检查新版（每 12 小时最多一次；弹窗里可选更新方式/稍后）
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            V1iOSUpdater.shared.autoCheck(from: self)
+        }
         // 远端活动/主题（热更新）：最多 30 分钟拉一次；内容变了才重画
         Task { @MainActor in
             let before = UserDefaults.standard.data(forKey: V1RemoteConfig.cacheKey)
