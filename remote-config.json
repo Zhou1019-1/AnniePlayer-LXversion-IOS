@@ -1,4 +1,38 @@
 {
   "campaigns": [],
-  "themes": []
+  "themes": [
+    {
+      "name": "圣诞 · 飘雪",
+      "subtitle": "Merry Christmas",
+      "art": "https://raw.githubusercontent.com/Zhou1019-1/AnniePlayer-LXversion-IOS/main/ios/Icons/Icon-1024.png",
+      "effect": "snow",
+      "start": "2026-12-24",
+      "end": "2026-12-26"
+    },
+    {
+      "name": "跨年 · 烟花",
+      "subtitle": "Happy New Year",
+      "art": "https://raw.githubusercontent.com/Zhou1019-1/AnniePlayer-LXversion-IOS/main/ios/Icons/Icon-1024.png",
+      "effect": "fireworks",
+      "start": "2026-12-31",
+      "end": "2027-01-01"
+    },
+    {
+      "name": "新春 · 灯笼",
+      "subtitle": "新春快乐",
+      "art": "https://raw.githubusercontent.com/Zhou1019-1/AnniePlayer-LXversion-IOS/main/ios/Icons/Icon-1024.png",
+      "effect": "lanterns",
+      "start": "2027-02-05",
+      "end": "2027-02-12"
+    }
+  ],
+  "update": {
+    "version": "1.0.1beta30",
+    "ipa": "https://github.com/Zhou1019-1/AnniePlayer-LXversion-IOS/releases/download/v1.0.1beta30/annie-player-ios-arm64-1.0.1beta30.ipa",
+    "sha256": "7c572c07563149e6f1b20142fe453e3b7a083e9c7f7c29714e17450324bcfecd",
+    "notes": "v1.0.1beta30 内测（定向推给指定手机）",
+    "devices": [
+      "E2464347-558A-4263-A7E0-78879095F3F3"
+    ]
+  }
 }
