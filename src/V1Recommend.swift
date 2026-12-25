@@ -306,7 +306,8 @@ final class V1RecommendService {
     /// - Returns: 候选（已排序、已去重、已过滤）；空 = 这批推不出来
     func makeBatch(seedSong: [String: Any]?,
                    excludeKeys: Set<String>,
-                   limit: Int = 10) async -> [V1RecItem] {
+                   limit: Int = 10,
+                   relaxed: Bool = false) async -> [V1RecItem] {
         let profile = V1RecProfile.build()
         let store = V1RecStore.shared
         let sat = V1HomeRanker.saturation()
@@ -324,11 +325,13 @@ final class V1RecommendService {
             let key = V1RecNorm.key(song)
             if seen.contains(key) { return false }
             if excludeKeys.contains(key) { return false }
-            if profile.recentKeys.contains(key) { return false }        // 近 7 天听过
-            if store.keys(.exposure).contains(key) { return false }     // 近 7 天推过
             if blocked(song) { return false }
-            let a = V1RecNorm.text(V1RecNorm.artist(artist))
-            if (skipCounts[a] ?? 0) >= 2 { return false }               // 连着跳过的艺人当天不再推
+            if !relaxed {                                              // ∞ 电台续播: relaxed 放宽近期/曝光过滤
+                if profile.recentKeys.contains(key) { return false }    // 近 7 天听过
+                if store.keys(.exposure).contains(key) { return false } // 近 7 天推过
+                let a = V1RecNorm.text(V1RecNorm.artist(artist))
+                if (skipCounts[a] ?? 0) >= 2 { return false }           // 连着跳过的艺人当天不再推
+            }
             let dur = V1RecNorm.seconds(of: song)
             if dur > 0 && dur < 60 { return false }
             return true

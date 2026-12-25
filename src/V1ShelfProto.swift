@@ -504,12 +504,20 @@ final class V1ShelfProtoController: UIViewController {
         else if let y = V1HomeScrollMemory.restore(), y > 0 {
             scroll.setContentOffset(CGPoint(x: 0, y: y - topInsetForContent), animated: false)   // 返回保留滚动位置
         }
+        // 启动应用节日效果（设置→外观→节日效果 主动开关）
+        V1FestiveEffect.shared.apply()
+        V1RemoteServer.shared.startIfNeeded()
+        // 启动自动检查新版（每 12 小时最多一次；弹窗里可选更新方式/稍后）
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            V1iOSUpdater.shared.autoCheck(from: self)
+        }
         // 远端活动/主题（热更新）：最多 30 分钟拉一次；内容变了才重画
         Task { @MainActor in
             let before = UserDefaults.standard.data(forKey: V1RemoteConfig.cacheKey)
             await V1RemoteConfig.shared.refreshIfStale()
             let after = UserDefaults.standard.data(forKey: V1RemoteConfig.cacheKey)
-            if before != after { await self.reload() }
+            if before != after { await self.reload(); V1FestiveEffect.shared.apply() }
         }
     }
 
@@ -600,14 +608,28 @@ final class V1ShelfProtoController: UIViewController {
         }
     }
 
+    private var reloadAttempt = 0
     private func reload() async {
         buildGen += 1
         let gen = buildGen
         let newSections = await assemble()
         guard gen == buildGen else { return }
-        sections = newSections.filter { $0.condition && !$0.items.isEmpty }
+        let filtered = newSections.filter { $0.condition && !$0.items.isEmpty }
+        sections = filtered
         render()
         refresh.endRefreshing()
+        // 首次启动时网络可能还没就绪，网易云接口全空 → 首页只剩「心情主场」；
+        // 自动重试最多 3 次（间隔 1.5s），免得必须杀进程重开。
+        let onlineIds: Set<String> = ["editorial", "new", "newsongs", "tagpop"]
+        let hasOnline = filtered.contains { onlineIds.contains($0.id) || $0.id.hasPrefix("catAlb") }
+        if hasOnline {
+            reloadAttempt = 0
+        } else if reloadAttempt < 3 {
+            reloadAttempt += 1
+            fputs("[HOME] 无线上板块，自动重试 \(reloadAttempt)\n", stderr)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if gen == buildGen { await reload() }
+        }
     }
 
     /// 生成首页 Section：顺序、条件、数量都在这里（H05 骨架）
@@ -961,8 +983,8 @@ final class V1ShelfProtoController: UIViewController {
         if releaseSource.count >= 2 {
             let date = (releaseSource.first?["date"] as? String).map { String($0.prefix(10)) } ?? "最近"
             out.append(HomeSection(id: "new", title: "最新发行", subtitle: date,
-                                   card: .squareTwoUp, items: dedupe(releaseSource.map(albumItem)).prefix(8).map { $0 },
-                                   limit: 8, horizontal: false, destination: "new", source: "kugou"))
+                                   card: .square, items: dedupe(releaseSource.map(albumItem)).prefix(10).map { $0 },
+                                   limit: 10, horizontal: true, destination: "", source: "kugou"))
         }
 
         // ④b 新歌速递（网易云新歌，按最近听的语言/常听艺人筛一遍）
@@ -991,8 +1013,8 @@ final class V1ShelfProtoController: UIViewController {
                 it.raw = norm
                 items.append(it)
             }
-            out.append(HomeSection(id: "newsongs", title: "新歌速递", card: .trackRow,
-                                   items: items, limit: 8, horizontal: false, destination: "", source: "netease"))
+            out.append(HomeSection(id: "newsongs", title: "新歌速递", card: .square,
+                                   items: items, limit: 8, horizontal: true, destination: "", source: "netease"))
         }
         // ④c 精选歌单（网易云标签）
         let neTagPls = await V1NetEaseService.shared.playlists(cat: "流行", limit: 8)
@@ -1007,6 +1029,45 @@ final class V1ShelfProtoController: UIViewController {
             }
             out.append(HomeSection(id: "tagpop", title: "精选歌单", card: .square,
                                    items: items, limit: 8, horizontal: true, destination: "", source: "netease"))
+        }
+
+        // ④d 风格专辑行：从搜索页的分类卡随机挑 10 个主题（同一个 tag 只取一次），
+        //     每个主题一行横向专辑卡（只放专辑，点开走专辑详情页，不再跳搜索/分类页）
+        let catTitles = ["C-Pop","国际流行","另类音乐","国语流行","K-Pop","粤语流行","嘻哈/说唱","R&B","爵士乐","影视原声",
+                         "怀旧","乡村音乐","摇滚","舞曲","古典音乐","减压","空间音频","DJ 混音","电子","J-Pop",
+                         "日本动漫音乐","蓝调","健身","打游戏","拉丁音乐","不插电","创作与制作","独立音乐","通勤","亲子"]
+        var catPairs: [(String, String)] = []
+        var seenTags = Set<String>()
+        for t in catTitles {
+            if let tg = V1NeTags.tag(for: t), seenTags.insert(tg).inserted { catPairs.append((t, tg)) }
+        }
+        catPairs.shuffle()
+        let catPicks = Array(catPairs.prefix(12))
+        if !catPicks.isEmpty {
+            let fetched: [(String, [[String: Any]])] = await withTaskGroup(of: (Int, [[String: Any]]).self) { group in
+                for (i, pair) in catPicks.enumerated() {
+                    group.addTask { (i, await self.neAlbumRow(cat: pair.0, limit: 8)) }
+                }
+                var res: [Int: [[String: Any]]] = [:]
+                for await (i, rows) in group { res[i] = rows }
+                return catPicks.indices.sorted().map { (catPicks[$0].0, res[$0] ?? []) }
+            }
+            var addedRows = 0
+            for (title, rows) in fetched {
+                if addedRows >= 10 { break }
+                guard rows.count >= 3 else { continue }
+                let items = rows.map { a -> ShelfItem in
+                    var it = ShelfItem(kind: .album, id: (a["id"] as? String) ?? "",
+                                       title: (a["name"] as? String) ?? "",
+                                       subtitle: (a["artist"] as? String) ?? "",
+                                       artwork: (a["pic"] as? String) ?? "")
+                    it.raw = a
+                    return it
+                }
+                out.append(HomeSection(id: "catAlb\(addedRows)", title: title, card: .square,
+                                       items: items, limit: 8, horizontal: true, destination: "", source: "netease"))
+                addedRows += 1
+            }
         }
 
         // ⑤ 心情主场（编辑内容，固定四张）
@@ -1133,6 +1194,32 @@ final class V1ShelfProtoController: UIViewController {
         return deduped
     }
 
+    /// 某个分类主题的专辑（同分类页：网易云 tag → 歌单 → 歌单曲目里的专辑），返回 [["id":"wy:..","name","artist","pic"]]
+    private func neAlbumRow(cat: String, limit: Int = 8) async -> [[String: Any]] {
+        guard let tag = V1NeTags.tag(for: cat) else { return [] }
+        let pls = await V1NetEaseService.shared.playlists(cat: tag, limit: 8)
+        guard !pls.isEmpty else { return [] }
+        var albums: [[String: Any]] = []
+        var seen = Set<String>()
+        for p in pls.prefix(3) {
+            let pid = (p["id"] as? String) ?? ""
+            if pid.isEmpty { continue }
+            let tracks = await V1NetEaseService.shared.playlistTracks(id: pid, limit: 30)
+            for t in tracks {
+                let aid = (t["albumId"] as? String) ?? ""
+                let an = (t["album"] as? String) ?? ""
+                let ar = (t["artist"] as? String) ?? ""
+                if aid.isEmpty || aid == "0" || an.isEmpty { continue }
+                if !v1CategoryScriptOK(cat, title: an, artist: ar) { continue }
+                if seen.insert(aid).inserted {
+                    albums.append(["id": "wy:" + aid, "name": an, "artist": ar, "pic": (t["cover"] as? String) ?? ""])
+                }
+                if albums.count >= limit { return albums }
+            }
+        }
+        return albums
+    }
+
     // MARK: - 渲染
 
     /// 用一张全新的卡替换被摘过的卡（不重画整页，只在原位换实例，避免整页闪）
@@ -1225,11 +1312,13 @@ final class V1ShelfProtoController: UIViewController {
         t.frame = CGRect(x: 0, y: 0, width: tw, height: 26)
         box.addSubview(t)
 
-        let chev = UIImageView(image: UIImage(systemName: "chevron.right",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
-        chev.tintColor = .secondaryLabel
-        chev.frame = CGRect(x: tw + 6, y: 7, width: 14, height: 14)   // 紧跟在标题文字后面，不是贴右边缘
-        box.addSubview(chev)
+        if !destination.isEmpty {   // 不进入页面的板块标题不带箭头
+            let chev = UIImageView(image: UIImage(systemName: "chevron.right",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+            chev.tintColor = .secondaryLabel
+            chev.frame = CGRect(x: tw + 6, y: 7, width: 14, height: 14)   // 紧跟在标题文字后面，不是贴右边缘
+            box.addSubview(chev)
+        }
 
         if !subtitle.isEmpty {
             let sub = UILabel()
@@ -2766,6 +2855,7 @@ final class V1PlaylistDetailController: UIViewController, V1BackSwipeHandling, U
         // 下载全部
         items.append(UIAction(title: "下载全部", image: UIImage(systemName: "arrow.down.circle")) { [weak self] _ in
             guard let self, !self.tracks.isEmpty else { return }
+            guard self.inLibrary else { V1Toast.show("先加入资料库才能下载"); return }
             let payload = self.tracks.map { t -> [String: Any] in
                 ["provider": t["provider"] ?? "kg", "quality": v1QualityPref(), "song": t]
             }
@@ -2822,6 +2912,8 @@ final class V1PlaylistDetailController: UIViewController, V1BackSwipeHandling, U
                                                 cover: item.artwork)
         NSLog("[lib] addPlaylist existed=\(r.existed) added=\(r.added)")
         rebuildMoreMenu()
+        updateAddButtonIcon()
+        V1Toast.show(r.existed ? "已在资料库" : "已加入资料库")
     }
 
     private func confirmRemoveFromLibrary() {
@@ -2833,6 +2925,7 @@ final class V1PlaylistDetailController: UIViewController, V1BackSwipeHandling, U
             guard let self else { return }
             _ = LibraryStore.shared.removePlaylist(remoteId: self.item.id)
             self.rebuildMoreMenu()
+            self.updateAddButtonIcon()
             // 从资料库点进来的页面：删完直接退回列表，别停在已删除的内容上
             if self.presetTracks != nil { self.collapse(animated: true) }
         })
@@ -2936,6 +3029,7 @@ final class V1PlaylistDetailController: UIViewController, V1BackSwipeHandling, U
         for (_, ui) in rowDownloadUI {
             ui.icon.isHidden = !isDownloaded(ui.track)
         }
+        updateAddButtonIcon()
     }
     private let playBtn = UIButton(type: .system)
     private let playIcon = UIImageView()
@@ -3130,6 +3224,7 @@ final class V1PlaylistDetailController: UIViewController, V1BackSwipeHandling, U
     }
 
     private func reloadList() {
+        updateAddButtonIcon()
         updateThumbnailPolicy()
         rowDownloadUI.removeAll()
         rowLikeUI.removeAll()
@@ -3614,6 +3709,16 @@ final class V1PlaylistDetailController: UIViewController, V1BackSwipeHandling, U
     }
 
     @objc private func tapAdd() {
+        // 还没加入资料库：这里是「+」，点了先加入资料库；加入后才变成下载按钮
+        if !inLibrary {
+            addToLibrary()
+            return
+        }
+        // 全部下载完：按钮是 ✓，点它 = 询问是否删除下载
+        if downloadProgressTimer == nil, !tracks.isEmpty, allTracksDownloaded() {
+            confirmDeleteDownloads()
+            return
+        }
         // 下载进行中：再点一次 = 终止/取消这批下载（Apple Music 的“有进度环的终止按钮”）
         if downloadProgressTimer != nil, !downloadProgressIDs.isEmpty {
             cancelCurrentDownload()
@@ -3718,12 +3823,47 @@ final class V1PlaylistDetailController: UIViewController, V1BackSwipeHandling, U
         }
     }
 
-    /// 下载按钮图标切换：下载中 → 终止（stop.fill），结束时回到 arrow.down
+    /// 下载按钮图标切换：下载中 → 终止（stop.fill）；结束 → 全部下完显示 ✓，否则 arrow.down
     private func setAddButtonDownloading(_ on: Bool) {
-        let name = on ? "stop.fill" : "arrow.down"
-        let size: CGFloat = on ? 13 : 17
+        if on {
+            addBtn.setImage(UIImage(systemName: "stop.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
+        } else {
+            updateAddButtonIcon()
+        }
+    }
+
+    private func allTracksDownloaded() -> Bool {
+        guard !tracks.isEmpty else { return false }
+        return tracks.allSatisfy { isDownloaded($0) }
+    }
+
+    private func updateAddButtonIcon() {
+        if downloadProgressTimer != nil { return }
+        // 未加入资料库 = 「+」；加入后 = 下载箭头；全部下完 = ✓
+        if !inLibrary {
+            addBtn.setImage(UIImage(systemName: "plus",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
+            return
+        }
+        let name = allTracksDownloaded() ? "checkmark" : "arrow.down"
         addBtn.setImage(UIImage(systemName: name,
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .semibold)), for: .normal)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)), for: .normal)
+    }
+
+    /// 点 ✓：确认后删除这张歌单/专辑里已下载的歌曲
+    private func confirmDeleteDownloads() {
+        let a = UIAlertController(title: "删除下载？", message: "只删除这里已下载的文件（已下载列表清掉），歌单/专辑和喜爱仍保留在资料库。移出资料库请用右上角「…」→「从资料库删除」。",
+                                  preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "删除下载", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            _ = LibraryStore.shared.removeDownloadedSongs(self.tracks)
+            self.refreshRowDownloadsInPlace()
+            self.updateAddButtonIcon()
+            V1Toast.show("已删除下载")
+        })
+        a.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(a, animated: true)
     }
 
     /// 点终止按钮：取消这批下载任务、藏进度环、图标还原

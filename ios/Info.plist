@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>安妮 V1</string>
+	<string>安妮播放器</string>
 	<key>CFBundleName</key>
 	<string>安妮播放器</string>
 	<key>CFBundleExecutable</key>
@@ -133,5 +133,18 @@
 
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>loadcontroller</string>
+		<string>esign</string>
+		<string>esignreborn</string>
+		<string>nsk-sign</string>
+		<string>wnq-signtool</string>
+		<string>feather</string>
+		<string>altstore-classic</string>
+		<string>sidestore</string>
+		<string>livecontainer</string>
+		<string>stikstore</string>
+	</array>
 </dict>
 </plist>

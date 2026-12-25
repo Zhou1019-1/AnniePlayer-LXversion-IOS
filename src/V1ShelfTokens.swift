@@ -23,9 +23,9 @@ enum ShelfToken {
     /// 段标题可选副标题
     static let sectionSubFont: CGFloat = 15
     /// 标题带 → 卡片顶（实测 158.3 → 175.0）
-    static let headerToCards: CGFloat = 16.7
+    static let headerToCards: CGFloat = 10
     /// 卡片底 → 下一段标题（实测 522.7 → 560.0）
-    static let sectionGap: CGFloat = 37.3
+    static let sectionGap: CGFloat = 18
 
     // MARK: 卡片尺寸（实测）
     static let heroW: CGFloat = 261
