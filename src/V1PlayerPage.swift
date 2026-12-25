@@ -473,6 +473,11 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
         let dy = riseOffset
         // 安全区顶部（灵动岛机约 59pt）：紧凑顶栏 / 拉手都要用，提到最前面
         let safeTop = window?.safeAreaInsets.top ?? safeAreaInsets.top
+        let safeBottom = window?.safeAreaInsets.bottom ?? safeAreaInsets.bottom
+        // 控件组：每次布局先复位 transform（帧按未变换状态算），沉浸时再整体下移
+        let ctlViews: [UIView] = [progressBar, elapsed, remain, prevBtn, playBtn, nextBtn,
+                                  volume, volLow, volHigh, tools, progressHit, volumeHit]
+        ctlViews.forEach { $0.transform = .identity }
         bgImage.frame = bounds
         dim.frame = bounds
 
@@ -595,14 +600,14 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
                 lyricsView.frame = CGRect(x: 24, y: safeTop + 60, width: W - 48, height: H - safeTop - 120)
             } else if landscape {
                 // 横屏歌词（对照 AM）：封面留左，歌词占右列，从标题下方铺到工具栏上方
-                let lTop = lyricsImmersive ? safeTop + 12 : artistLabel.frame.maxY + 16
-                let lBottom = toolsY - 24
+                let lTop = artistLabel.frame.maxY + 16
+                let lBottom = lyricsImmersive ? H - safeBottom - 16 : toolsY - 24
                 lyricsView.frame = CGRect(x: colX, y: lTop, width: colW,
                                           height: max(100, lBottom - lTop))
             } else {
                 // 竖屏歌词：顶栏下方 → 进度条上方，左右留 20pt
-                let lTop = lyricsImmersive ? safeTop + 14 : headerY + compactSide + 16
-                let lBottom = progY - 8
+                let lTop = headerY + compactSide + 16
+                let lBottom = lyricsImmersive ? H - safeBottom - 16 : progY - 8
                 lyricsView.frame = CGRect(x: 20, y: lTop, width: W - 40, height: max(80, lBottom - lTop))
             }
             // 转屏：不做自定义帧动画。系统转屏期间 layoutSubviews 会多次进入，
@@ -667,10 +672,10 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
         } else {
             lastCoverRectForAnim = coverRect
         }
-        // 沉浸态只收起内容区顶上的那排（小封面/歌名/歌手/爱心/更多），进度条、播放控制、音量、底栏都保留
-        cover.isHidden = lyricsImmersive
+        // 沉浸态（对照 AM）：顶栏（小封面/歌名/歌手/爱心/更多）保留，下方控件区（进度/播放/音量/底栏）整体下移出屏
+        cover.isHidden = pure
         let chromeVisible = !pure
-        let headerVisible = chromeVisible && !lyricsImmersive
+        let headerVisible = chromeVisible
         // 横屏歌词 / 横屏列表：AM 图里**没有**进度/时间/传输/音量，只留底栏 → 收起这组控件
         let landscapeLyrics = landscape && pane == .lyrics
         let landscapeList = landscape && pane == .list
@@ -698,6 +703,13 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
         let toolsX = landscape ? colX + 20 : 37
         listSelBg.isHidden = !(pane == .list)
         listSelBg.frame = CGRect(x: toolsX + cellW * 2.5 - 19, y: toolsY + 20 - 19, width: 38, height: 38)
+        // 沉浸态：控件区整体下移出屏（歌词区向下扩展填满）；退出时回到原位
+        if lyricsImmersive {
+            for v in ctlViews where !v.isHidden {
+                let dist = (H - v.frame.minY) + 60
+                v.transform = CGAffineTransform(translationX: 0, y: dist)
+            }
+        }
     }
 
 
@@ -846,24 +858,11 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
     func setLyricsImmersive(_ on: Bool) {
         guard on != lyricsImmersive else { return }
         lyricsImmersive = on
-        let chrome: [UIView] = [cover, nameLabel, artistLabel, star, more]
-        let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.22, y: 1.0),
-                                             controlPoint2: CGPoint(x: 0.36, y: 1.0))
-        let anim = UIViewPropertyAnimator(duration: 0.40, timingParameters: timing)
-        for v in chrome {
-            if on {
-                anim.addAnimations { v.alpha = 0 }
-                anim.addCompletion { _ in if self.lyricsImmersive { v.isHidden = true; v.alpha = 1 } }
-            } else {
-                // 退出沉浸：从当前 alpha 直接淡回 1。
-                //   旧写法先把 alpha 归零再淡入，任何一次多余的 layout/状态抖动都会闪一下（控件瞬间消失）。
-                v.isHidden = false
-                if v.alpha < 0.01 { v.alpha = 0 }
-                anim.addAnimations { v.alpha = 1 }
-            }
+        // 只动布局：顶栏不动；控件区下移/回位，歌词框随之向下扩展/收回
+        UIView.animate(withDuration: 0.42, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
         }
-        anim.startAnimation()
-        setNeedsLayout()
     }
 
     /// 由播放进度驱动歌词（换句滚动 + KTV 进度 + 模糊）
