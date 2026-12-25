@@ -432,7 +432,19 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
             self.onSeek?(Double(min(1, max(0, t / self.duration))))
         }
         lyricsView.onTapBlank = { [weak self] in self?.toggleLyricsImmersive() }
-        lyricsView.onInteract = { [weak self] in self?.exitLyricsImmersiveFromTouch() }
+        lyricsView.onScrollBegan = { [weak self] in
+            guard let self else { return }
+            if self.pane == .lyrics || self.pane == .lyricsPure {
+                self.immersiveTimer?.invalidate(); self.immersiveTimer = nil
+                if !self.lyricsImmersive { self.setLyricsImmersive(true) }
+            }
+        }
+        lyricsView.onScrollEnded = { [weak self] in
+            guard let self else { return }
+            if self.lyricsImmersive { self.setLyricsImmersive(false) }
+            self.lyricsEnteredAt = CACurrentMediaTime()   // 松手后重新计时
+            self.armImmersiveTimer()
+        }
         addSubview(lyricsView)
 
         setupListPanel()
@@ -583,13 +595,13 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
                 lyricsView.frame = CGRect(x: 24, y: safeTop + 60, width: W - 48, height: H - safeTop - 120)
             } else if landscape {
                 // 横屏歌词（对照 AM）：封面留左，歌词占右列，从标题下方铺到工具栏上方
-                let lTop = artistLabel.frame.maxY + 16
+                let lTop = lyricsImmersive ? safeTop + 12 : artistLabel.frame.maxY + 16
                 let lBottom = toolsY - 24
                 lyricsView.frame = CGRect(x: colX, y: lTop, width: colW,
                                           height: max(100, lBottom - lTop))
             } else {
                 // 竖屏歌词：顶栏下方 → 进度条上方，左右留 20pt
-                let lTop = headerY + compactSide + 16
+                let lTop = lyricsImmersive ? safeTop + 14 : headerY + compactSide + 16
                 let lBottom = progY - 8
                 lyricsView.frame = CGRect(x: 20, y: lTop, width: W - 40, height: max(80, lBottom - lTop))
             }
@@ -655,14 +667,15 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
         } else {
             lastCoverRectForAnim = coverRect
         }
-        cover.isHidden = lyricsImmersive   // 沉浸态收起封面；平时紧凑态也有小封面
-        // 沉浸态也要生效：以前这里每层重排都把 chrome 重新显示出来，沉浸一进就被布局弹回
-        let chromeVisible = !pure && !lyricsImmersive
+        // 沉浸态只收起内容区顶上的那排（小封面/歌名/歌手/爱心/更多），进度条、播放控制、音量、底栏都保留
+        cover.isHidden = lyricsImmersive
+        let chromeVisible = !pure
+        let headerVisible = chromeVisible && !lyricsImmersive
         // 横屏歌词 / 横屏列表：AM 图里**没有**进度/时间/传输/音量，只留底栏 → 收起这组控件
         let landscapeLyrics = landscape && pane == .lyrics
         let landscapeList = landscape && pane == .list
         let controlVisible = chromeVisible && !landscapeLyrics && !landscapeList
-        [nameLabel, artistLabel, star, more].forEach { $0.isHidden = !chromeVisible }
+        [nameLabel, artistLabel, star, more].forEach { $0.isHidden = !headerVisible }
         [progressBar, elapsed, remain, prevBtn, playBtn, nextBtn,
          volume, volLow, volHigh, progressHit, volumeHit].forEach { $0.isHidden = !controlVisible }
         tools.isHidden = !chromeVisible
@@ -833,9 +846,7 @@ final class V1PlayerPage: UIView, UIScrollViewDelegate {
     func setLyricsImmersive(_ on: Bool) {
         guard on != lyricsImmersive else { return }
         lyricsImmersive = on
-        let chrome: [UIView] = [nameLabel, artistLabel, star, more, progressBar, elapsed, remain,
-                                prevBtn, playBtn, nextBtn, volume, volLow, volHigh, tools,
-                                progressHit, volumeHit]
+        let chrome: [UIView] = [cover, nameLabel, artistLabel, star, more]
         let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.22, y: 1.0),
                                              controlPoint2: CGPoint(x: 0.36, y: 1.0))
         let anim = UIViewPropertyAnimator(duration: 0.40, timingParameters: timing)

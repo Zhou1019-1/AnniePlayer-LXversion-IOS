@@ -1652,11 +1652,13 @@ final class AudioEngine: ObservableObject {
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        let mix = (UserDefaults.standard.object(forKey: Self.mixOthersKey) as? Bool) ?? false
+        // iOS 规则：.mixWithOthers 的 App 不算「正在播放」→ 灵动岛/锁屏媒体卡片消失。
+        // 为保证上岛，一律独占；旧版本存过 mixothers=true 的也清掉。
+        if (UserDefaults.standard.object(forKey: Self.mixOthersKey) as? Bool) == true {
+            UserDefaults.standard.set(false, forKey: Self.mixOthersKey)
+        }
         do {
-            // 默认独占（锁屏媒体卡片归我们）；设置里打开「后台播放」= .mixWithOthers，
-            // 别的 App 出声不会被系统打断我们（可同时出声）。
-            try session.setCategory(.playback, mode: .default, options: mix ? [.mixWithOthers] : [])
+            try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
         } catch {
             fputs("[AudioEngine] 音频会话配置失败: \(error.localizedDescription)\n", stderr)

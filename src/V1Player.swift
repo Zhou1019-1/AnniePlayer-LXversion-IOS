@@ -6076,7 +6076,7 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
             cell.accessoryView = sw
         case (0, 3):
             cell.textLabel?.text = "后台播放"
-            cell.detailTextLabel?.text = "不被其他音频打断"
+            cell.detailTextLabel?.text = "独占（保证上岛）"
             let sw = UISwitch()
             sw.isOn = (d.object(forKey: AudioEngine.mixOthersKey) as? Bool) ?? false
             sw.addTarget(self, action: #selector(toggleBackgroundMix(_:)), for: .valueChanged)
@@ -6266,9 +6266,12 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
     }
 
     @objc private func toggleBackgroundMix(_ sw: UISwitch) {
-        UserDefaults.standard.set(sw.isOn, forKey: AudioEngine.mixOthersKey)
+        // 系统规则：音频会话带 .mixWithOthers 的 App 不会被识别为「正在播放」，
+        // 灵动岛 / 锁屏媒体卡片会消失。要上岛只能保持独占，所以这里不再允许开启混音。
+        sw.isOn = false
+        UserDefaults.standard.set(false, forKey: AudioEngine.mixOthersKey)
         AudioEngine.shared.reapplyBackgroundMix()
-        V1Toast.show(sw.isOn ? "后台播放：不会被其他音频打断" : "后台播放：已恢复独占")
+        V1Toast.show("混音会关掉灵动岛，已保持独占")
     }
 
     @objc private func toggleDownloadSetting(_ sw: UISwitch) {
@@ -16612,6 +16615,15 @@ final class V1DiscoverController: UIViewController {
                 let id = (sp["id"] as? String) ?? ""
                 card.addAction(UIAction { [weak self, weak card] _ in
                     guard let self else { return }
+                    if id.hasPrefix("wy:") {
+                        var si = ShelfItem(kind: .playlist, id: id, title: (sp["name"] as? String) ?? city,
+                                           subtitle: (sp["creator"] as? String) ?? city,
+                                           artwork: (sp["pic"] as? String) ?? "")
+                        si.raw = sp
+                        V1NativeZoom.push(V1PlaylistDetailController(item: si), on: self.navigationController,
+                                          source: { [weak card] in card })
+                        return
+                    }
                     let vc = V1KugouSpecialController(specialId: id, name: city + " 热门", pic: "")
                     V1NativeZoom.push(vc, on: self.navigationController, source: { [weak card] in card })
                 }, for: .touchUpInside)

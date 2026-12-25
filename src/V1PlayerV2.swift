@@ -1458,19 +1458,28 @@ final class V1PlayerController: UIViewController, UIGestureRecognizerDelegate {
                 if let self { self.page.setMoreMenu(self.buildMoreMenu()) }
             }
         })
-        let lyricOff = UserDefaults.standard.double(forKey: "v1.pref.lyricOffset")
-        func setLyricOff(_ v: Double) {
-            let clamped = max(-20, min(20, v))
+        func currentLyricOff() -> Double {
+            (UserDefaults.standard.object(forKey: "v1.pref.lyricOffset") as? Double) ?? 4.0
+        }
+        func setLyricOff(_ delta: Double, absolute: Bool = false) {
+            let cur = currentLyricOff()
+            let raw = absolute ? delta : cur + delta
+            let clamped = max(-20, min(20, (raw * 2).rounded() / 2))
             UserDefaults.standard.set(clamped, forKey: "v1.pref.lyricOffset")
             V1Toast.show(String(format: "歌词延迟 %+.1f 秒", clamped))
             page.applyLyricOffset()
+            page.setMoreMenu(buildMoreMenu())   // 菜单标题跟着刷新，别再显示旧值
         }
-        let lyricMenu = UIMenu(title: "歌词延迟（\(String(format: "%+.1f", lyricOff)) 秒）",
+        let lyricMenu = UIMenu(title: String(format: "歌词延迟（%+.1f 秒）", currentLyricOff()),
                                image: UIImage(systemName: "clock.arrow.circlepath"),
                                children: [
-            UIAction(title: "提前 0.5 秒", image: UIImage(systemName: "minus.circle")) { _ in setLyricOff(lyricOff - 0.5) },
-            UIAction(title: "延后 0.5 秒", image: UIImage(systemName: "plus.circle")) { _ in setLyricOff(lyricOff + 0.5) },
-            UIAction(title: "重置为 0", image: UIImage(systemName: "arrow.counterclockwise")) { _ in setLyricOff(0) },
+            UIAction(title: "提前 2 秒", image: UIImage(systemName: "minus.circle")) { _ in setLyricOff(-2) },
+            UIAction(title: "提前 1 秒", image: UIImage(systemName: "minus.circle")) { _ in setLyricOff(-1) },
+            UIAction(title: "提前 0.5 秒", image: UIImage(systemName: "minus.circle")) { _ in setLyricOff(-0.5) },
+            UIAction(title: "延后 0.5 秒", image: UIImage(systemName: "plus.circle")) { _ in setLyricOff(0.5) },
+            UIAction(title: "延后 1 秒", image: UIImage(systemName: "plus.circle")) { _ in setLyricOff(1) },
+            UIAction(title: "延后 2 秒", image: UIImage(systemName: "plus.circle")) { _ in setLyricOff(2) },
+            UIAction(title: "重置为 +4 秒（默认）", image: UIImage(systemName: "arrow.counterclockwise")) { _ in setLyricOff(4, absolute: true) },
         ])
         let menu = UIMenu(children: [quick, main, lyricMenu, UIMenu(title: "", options: .displayInline, children: [sleepMenu])])
         if #available(iOS 16.0, *) { menu.preferredElementSize = .medium }

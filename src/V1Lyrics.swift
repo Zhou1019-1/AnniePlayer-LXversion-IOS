@@ -525,6 +525,9 @@ final class V1MelismaLyricsView: UIView {
     var onSeek: ((TimeInterval) -> Void)?
     var onTapBlank: (() -> Void)?
     var onInteract: (() -> Void)?
+    /// 手指开始拖歌词 / 松手（MelismaKit 的 began / ended）
+    var onScrollBegan: (() -> Void)?
+    var onScrollEnded: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -557,8 +560,9 @@ final class V1MelismaLyricsView: UIView {
             .onLineTap { [weak self] ev in
                 self?.onSeek?(ev.seekTime)
             }
-            .onUserScroll { [weak self] _ in
-                self?.onInteract?()
+            .onUserScroll { [weak self] ev in
+                if ev.phase == .began { self?.onScrollBegan?() }
+                else if ev.phase == .ended { self?.onScrollEnded?() }
             }
         let h = UIHostingController(rootView: AnyView(player))
         h.view.backgroundColor = .clear
