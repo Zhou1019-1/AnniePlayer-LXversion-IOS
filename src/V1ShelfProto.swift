@@ -504,6 +504,8 @@ final class V1ShelfProtoController: UIViewController {
         else if let y = V1HomeScrollMemory.restore(), y > 0 {
             scroll.setContentOffset(CGPoint(x: 0, y: y - topInsetForContent), animated: false)   // 返回保留滚动位置
         }
+        // 启动应用节日效果（设置→外观→节日效果 主动开关）
+        V1FestiveEffect.shared.apply()
         // 启动自动检查新版（每 12 小时最多一次；弹窗里可选更新方式/稍后）
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_500_000_000)

@@ -6044,7 +6044,7 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
         switch section {
         case 0: return 4
         case 1: return 9
-        case 2: return 3
+        case 2: return 4
         case 3: return 6
         case 4: return 4                              // 版本 / 开源许可 / 更新日志 / 设备标识
         case 5: return 2 + sourceItems.count          // 导入本地 / 在线导入 / 已导入音源
@@ -6113,6 +6113,9 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
         case (2, 2):
             cell.textLabel?.text = "外观"
             cell.detailTextLabel?.text = d.string(forKey: appearanceKey) ?? "深色"
+        case (2, 3):
+            cell.textLabel?.text = "节日效果"
+            cell.detailTextLabel?.text = V1FestiveEffect.displayName(V1FestiveEffect.current)
         case (3, 0):
             cell.textLabel?.text = "下载位置"
             cell.detailTextLabel?.text = "点击查看"
@@ -6451,6 +6454,20 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
                 })
                 a.addAction(UIAlertAction(title: "取消", style: .cancel))
                 presentSheet(a, from: tableView, at: indexPath)
+            } else if indexPath.row == 3 {
+                let cur = V1FestiveEffect.current
+                let a = UIAlertController(title: "节日效果",
+                                          message: "先手动开关确认效果；确认没问题后再改按日期自动开启",
+                                          preferredStyle: .actionSheet)
+                for (v, t) in [("", "关闭"), ("snow", "圣诞 · 飘雪"), ("confetti", "跨年 · 彩带"), ("lanterns", "新春 · 灯笼")] {
+                    a.addAction(UIAlertAction(title: (v == cur ? "✓ " : "") + t, style: .default) { _ in
+                        UserDefaults.standard.set(v, forKey: V1FestiveEffect.key)
+                        V1FestiveEffect.shared.apply()
+                        tableView.reloadData()
+                    })
+                }
+                a.addAction(UIAlertAction(title: "取消", style: .cancel))
+                presentSheet(a, from: tableView, at: indexPath)
             } else {
                 let a = UIAlertController(title: "播放页背景", message: nil, preferredStyle: .actionSheet)
                 a.addAction(UIAlertAction(title: "选择相册照片", style: .default) { _ in self.pickImage(forPlayer: true) })
@@ -6536,8 +6553,9 @@ final class V1SettingsController: UIViewController, UITableViewDataSource, UITab
         } else if indexPath.section == 4, indexPath.row == 0 {
             checkiOSUpdate()
         } else if indexPath.section == 4, indexPath.row == 3 {
-            UIPasteboard.general.string = V1iOSUpdater.deviceID
-            V1Toast.show("设备标识已复制：\(V1iOSUpdater.deviceID)")
+            let id = V1iOSUpdater.deviceID
+            UIPasteboard.general.string = id
+            V1Toast.show("设备标识已复制到剪贴板")
         } else if indexPath.section == 4, indexPath.row == 2 {
             let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
             let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"
@@ -18794,5 +18812,130 @@ final class V1iOSUpdater {
             p.permittedArrowDirections = []
         }
         host.present(sheet, animated: true)
+    }
+}
+
+
+// MARK: - 节日粒子效果（设置里主动开关；之后可远程按日期控制）
+
+final class V1FestiveEffect {
+    static let key = "v1.festive.effect"
+    static let shared = V1FestiveEffect()
+    private var overlay: UIView?
+
+    static var current: String { UserDefaults.standard.string(forKey: key) ?? "" }
+    static func displayName(_ v: String) -> String {
+        switch v {
+        case "snow": return "圣诞 · 飘雪"
+        case "confetti": return "跨年 · 彩带"
+        case "lanterns": return "新春 · 灯笼"
+        default: return "关闭"
+        }
+    }
+
+    func apply() {
+        DispatchQueue.main.async { [weak self] in self?.applyNow() }
+    }
+
+    private func applyNow() {
+        overlay?.removeFromSuperview()
+        overlay = nil
+        let kind = Self.current
+        guard !kind.isEmpty else { return }
+        guard let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .flatMap({ $0.windows }).first(where: { $0.isKeyWindow })
+            ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .flatMap({ $0.windows }).first else { return }
+        let v = V1FestiveOverlayView(frame: win.bounds, kind: kind)
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        win.addSubview(v)
+        overlay = v
+    }
+}
+
+final class V1FestiveOverlayView: UIView {
+    private let emitter = CAEmitterLayer()
+    private let kind: String
+
+    init(frame: CGRect, kind: String) {
+        self.kind = kind
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        emitter.emitterShape = .line
+        emitter.birthRate = 1
+        layer.addSublayer(emitter)
+        emitter.emitterCells = makeCells()
+        layoutSubviews()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        emitter.frame = bounds
+        emitter.emitterPosition = CGPoint(x: bounds.midX, y: -16)
+        emitter.emitterSize = CGSize(width: bounds.width, height: 1)
+    }
+
+    private func emojiImage(_ s: String, size: CGFloat) -> UIImage {
+        let f = UIFont.systemFont(ofSize: size)
+        let r = UIGraphicsImageRenderer(size: CGSize(width: size * 1.4, height: size * 1.4))
+        return r.image { _ in
+            let attr: [NSAttributedString.Key: Any] = [.font: f]
+            (s as NSString).draw(at: CGPoint(x: size * 0.2, y: size * 0.2), withAttributes: attr)
+        }
+    }
+    private func squareImage(_ color: UIColor, size: CGFloat = 14) -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { ctx in
+            ctx.cgContext.setFillColor(color.cgColor)
+            ctx.cgContext.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        }
+    }
+
+    private func makeCells() -> [CAEmitterCell] {
+        switch kind {
+        case "snow":
+            let c = CAEmitterCell()
+            c.contents = emojiImage("❄️", size: 26).cgImage
+            c.birthRate = 1.6
+            c.lifetime = 16; c.lifetimeRange = 5
+            c.velocity = 45; c.velocityRange = 25
+            c.emissionRange = .pi / 7
+            c.yAcceleration = 14
+            c.xAcceleration = 4
+            c.spin = 0.5; c.spinRange = 0.8
+            c.scale = 0.55; c.scaleRange = 0.35
+            c.alphaRange = 0.35
+            c.alphaSpeed = -0.01
+            return [c]
+        case "confetti":
+            let colors: [UIColor] = [.systemRed, .systemYellow, .systemGreen, .systemBlue, .systemPurple, .systemOrange]
+            return colors.map { col in
+                let c = CAEmitterCell()
+                c.contents = squareImage(col).cgImage
+                c.birthRate = 0.55
+                c.lifetime = 10; c.lifetimeRange = 4
+                c.velocity = 140; c.velocityRange = 80
+                c.emissionRange = .pi / 5
+                c.yAcceleration = 60
+                c.xAcceleration = 8
+                c.spin = 4.5; c.spinRange = 5
+                c.scale = 0.6; c.scaleRange = 0.4
+                return c
+            }
+        default: // lanterns
+            let c = CAEmitterCell()
+            c.contents = emojiImage("🏮", size: 34).cgImage
+            c.birthRate = 0.9
+            c.lifetime = 18; c.lifetimeRange = 4
+            c.velocity = 34; c.velocityRange = 18
+            c.emissionRange = .pi / 9
+            c.yAcceleration = 6
+            c.xAcceleration = 3
+            c.spin = 0.14; c.spinRange = 0.22
+            c.scale = 0.6; c.scaleRange = 0.3
+            c.alphaRange = 0.25
+            return [c]
+        }
     }
 }
